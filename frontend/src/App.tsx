@@ -218,7 +218,7 @@ export default function App() {
   return (
     <div className="app">
       <nav className="rail" aria-label="Modules">
-        <div className="rail__logo" title="Cinis"><Logo /></div>
+        <div className="rail__logo" title="Ignis"><Logo /></div>
         {MODES.map((m) => (
           <button key={m.key} className={`nav ${mode === m.key ? 'is-active' : ''}`} aria-current={mode === m.key ? 'page' : undefined}
             onClick={() => setMode(m.key)}>
@@ -229,7 +229,7 @@ export default function App() {
 
       <header className="topbar">
         <div className="topbar__titles">
-          <span className="eyebrow">Cinis · Albania · Module {modeIndex + 1}</span>
+          <span className="eyebrow">Ignis · Albania · Module {modeIndex + 1}</span>
           <h1 className="topbar__title">{current.title}</h1>
         </div>
         <div className="spacer" />

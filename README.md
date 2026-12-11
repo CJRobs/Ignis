@@ -1,4 +1,6 @@
-# Albania Wildfire Intelligence & Simulation Platform
+# Ignis
+
+Wildfire intelligence and simulation for Albania.
 
 An interactive platform that combines historical wildfire evidence, machine learning and
 physically based fire-spread simulation for Albania. Simulated results are hypothetical

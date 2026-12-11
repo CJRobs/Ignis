@@ -17,7 +17,7 @@ const SCHEME_TEXT: Record<Scheme, string> = {
 }
 const GROUP_LABEL: Record<string, string> = { weather: 'Weather', fuel: 'Fuel / land cover', terrain: 'Terrain', human: 'Human access', history: 'Burn history', season: 'Season' }
 
-// Cinis probability ramp, dark (low) to bright (high), five 20% bins.
+// Ignis probability ramp, dark (low) to bright (high), five 20% bins.
 const RAMP = PROB_RAMP.slice(2)
 const probColor = (p: number) => hexToRgb(RAMP[Math.min(4, Math.floor(p * 5))], 220)
 

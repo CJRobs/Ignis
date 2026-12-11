@@ -1,4 +1,4 @@
-"""FastAPI backend for the Albania wildfire platform.
+"""FastAPI backend for Ignis, the Albania wildfire platform.
 
 Run from the project root:
     .venv/bin/uvicorn backend.app.main:app --reload --port 8000
@@ -17,7 +17,7 @@ from backend.app.occurrence_api import router as occurrence_router
 from backend.app.sim_api import router as sim_router
 from pipeline.config import PROCESSED
 
-app = FastAPI(title="Albania Wildfire Intelligence API", version="0.7.0")
+app = FastAPI(title="Ignis API", version="0.7.0")
 app.add_middleware(
     CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"], allow_methods=["GET", "POST"],
     allow_headers=["*"],

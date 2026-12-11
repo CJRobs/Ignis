@@ -1,7 +1,7 @@
 [project]
-name = "albania-wildfire"
+name = "ignis"
 version = "0.1.0"
-description = "Albania wildfire intelligence and simulation platform"
+description = "Ignis: wildfire intelligence and simulation for Albania"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",

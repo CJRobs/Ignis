@@ -1,7 +1,7 @@
 import type { StyleSpecification } from 'maplibre-gl'
 import type { RasterLayer } from './types'
 
-/** Cinis design tokens for JavaScript (map layers, charts). Mirrors styles/tokens.css. */
+/** Ignis design tokens for JavaScript (map layers, charts). Mirrors styles/tokens.css. */
 export const CN = {
   surfaceApp: '#0E0F11', surfaceCard: '#15171A', surfaceRaised: '#1B1E22', surfaceMap: '#121417',
   borderSubtle: '#23262B', borderControl: '#2C3036', borderStrong: '#3A3F46',

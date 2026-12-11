@@ -1,6 +1,6 @@
 # Methodology pack
 
-This folder explains every method used in the Albania wildfire platform, from the raw downloads to
+This folder explains every method used in Ignis, the Albania wildfire platform, from the raw downloads to
 the validation of the fire-spread simulator. It is written to be read from start to finish, and
 every figure in it comes from the code, from the existing docs in `docs/`, or from the output files
 under `data/processed/`.

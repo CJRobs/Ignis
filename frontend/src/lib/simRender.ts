@@ -30,7 +30,7 @@ export function decodeGrid(g: SimGrid): DecodedGrid {
 
 /**
  * Fireline intensity classes used in operational fire behaviour guides (kW/m), drawn on the
- * active front. Brighter means hotter, following the Cinis rule that fire ramps run dark to bright.
+ * active front. Brighter means hotter, following the Ignis rule that fire ramps run dark to bright.
  */
 export const INTENSITY_CLASSES = [
   { max: 500, color: [255, 154, 85], label: '< 500 kW/m · hand crews can attack' },
@@ -41,7 +41,7 @@ export const INTENSITY_CLASSES = [
 
 export const FLAMING_MIN = 45 // a cell is drawn as actively burning for this long after the front arrives
 
-/** Burned cells by arrival time, in quarters of the run (Cinis arrival ramp). */
+/** Burned cells by arrival time, in quarters of the run (Ignis arrival ramp). */
 export const ARRIVAL_COLORS = [[126, 58, 31, 230], [166, 74, 34, 230], [210, 96, 42, 230], [240, 122, 58, 230]] as const
 
 export const SIM_COLORS = {
