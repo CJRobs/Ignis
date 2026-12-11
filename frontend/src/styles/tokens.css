@@ -1,0 +1,85 @@
+/* Cinis design tokens. Source of truth: tokens.json */
+:root {
+  /* Surfaces */
+  --cn-surface-rail: #0A0B0D;
+  --cn-surface-app: #0E0F11;
+  --cn-surface-map: #121417;
+  --cn-surface-card: #15171A;
+  --cn-surface-raised: #1B1E22;
+  --cn-surface-input: #16181C;
+  --cn-surface-track: #22262B;
+
+  /* Borders */
+  --cn-border-subtle: #23262B;
+  --cn-border-control: #2C3036;
+  --cn-border-strong: #3A3F46;
+
+  /* Text */
+  --cn-text: #E8E6E3;
+  --cn-text-secondary: #C9CDD2;
+  --cn-text-muted: #9BA1A8;
+  --cn-text-on-ember: #140B05;
+  --cn-text-on-cool: #06121F;
+
+  /* Ember: fire, primary action */
+  --cn-ember: #FF7A3D;
+  --cn-ember-text: #FF8A4C;
+  --cn-ember-soft: #FFB27A;
+  --cn-ember-tint: #2A1A10;
+  --cn-ember-nav-tint: #21160F;
+
+  /* Cool: mitigation, controlled burns */
+  --cn-cool: #4DA3FF;
+  --cn-cool-text: #8CC4FF;
+  --cn-cool-tint: #12263D;
+
+  /* Map */
+  --cn-map-terrain-a: #17191D;
+  --cn-map-terrain-b: #1C1F24;
+  --cn-map-water: #13233A;
+  --cn-map-spared: #5C4A3E;
+  --cn-map-forecast: #3E2A22;
+  --cn-map-front: #FFE2C2;
+  --cn-map-selection: #FFFFFF;
+
+  /* Fire year ramp, oldest to newest */
+  --cn-year-1: #4A2418; --cn-year-2: #5E2C1A; --cn-year-3: #77351C; --cn-year-4: #93421F;
+  --cn-year-5: #B05123; --cn-year-6: #CC6127; --cn-year-7: #E8742F; --cn-year-8: #FF9A55;
+
+  /* Probability ramp, 0 to 1 */
+  --cn-prob-1: #1E2226; --cn-prob-2: #3A2620; --cn-prob-3: #5E2F1E; --cn-prob-4: #8A3F1F;
+  --cn-prob-5: #C2562A; --cn-prob-6: #F07A3A; --cn-prob-7: #FFB27A;
+
+  /* Arrival ramp: 0-6h, 6-12h, 12-18h, 18-24h */
+  --cn-arrival-1: #7E3A1F; --cn-arrival-2: #A64A22; --cn-arrival-3: #D2602A; --cn-arrival-4: #F07A3A;
+
+  /* Type */
+  --cn-font-ui: Inter, system-ui, sans-serif;
+  --cn-font-display: 'Space Grotesk', Inter, sans-serif;
+  --cn-font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --cn-fs-caption: 11px;
+  --cn-fs-small: 12px;
+  --cn-fs-body: 13px;
+  --cn-fs-title: 14px;
+  --cn-fs-value: 18px;
+  --cn-fs-heading: 20px;
+  --cn-tracking-eyebrow: 0.08em;
+
+  /* Space */
+  --cn-space-1: 4px; --cn-space-2: 8px; --cn-space-3: 12px;
+  --cn-space-4: 16px; --cn-space-5: 20px; --cn-space-6: 24px;
+
+  /* Radius */
+  --cn-radius-xs: 3px; --cn-radius-sm: 7px; --cn-radius-md: 8px;
+  --cn-radius-lg: 10px; --cn-radius-xl: 12px; --cn-radius-pill: 999px;
+
+  /* Sizes */
+  --cn-rail: 88px;
+  --cn-topbar: 64px;
+  --cn-side-min: 300px;
+  --cn-side-max: 360px;
+  --cn-map-height: 640px;
+  --cn-control: 36px;
+  --cn-button: 40px;
+  --cn-touch: 44px;
+}

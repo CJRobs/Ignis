@@ -1,0 +1,301 @@
+# 05 The fire-spread simulator
+
+The simulator computes when fire would reach each cell of a landscape window from one or more
+ignition points. Rate of spread comes from Rothermel's (1972) surface fire model with Albini's
+(1976) corrections, with wind and slope combined into an elliptical fire shape; a Dijkstra-style
+minimum-travel-time search turns those rates into arrival times on H3 hexagons (the default) or a
+100 m square grid. Fuel is assigned from land cover, weather can be typed in or loaded from hourly
+ERA5, and everything it produces is **simulated**: a hypothetical scenario, not a forecast.
+
+Code: `sim/fuels.py` (fuel models and mapping), `sim/rothermel.py` (physics), `sim/engine.py`
+(spread on squares and on any neighbour graph), `sim/hexgrid.py` (H3 mesh), `sim/scenario.py`
+(inputs, weather, fuel age, summaries), `sim/era5.py` (hourly weather), `backend/app/sim_api.py`
+(API defaults).
+
+## 1. Landscape window
+
+A run covers a square window cut from the national 100 m grid (`scenario.make_window`):
+`domain_km` wide (default 40 km; the API accepts 10 to 80), centred on the mean of the ignition
+points, clipped at the edge of the national grid. Inputs per 100 m cell:
+
+| Input | From | Label |
+|---|---|---|
+| Fuel model | WorldCover class through the mapping below | estimated |
+| tan(slope) | `slope` layer | derived |
+| Upslope direction | `aspect` + 180° | derived |
+| Fuel load multiplier | Fuel age after earlier fires and prescribed burns (section 7) | estimated |
+| Firebreak width | Interventions (06-interventions-and-optimisation.md) | simulated input |
+| Population, built-up | WorldPop and WorldCover class 50, for the summary only | estimated / observed |
+
+An ignition point on non-burnable land is moved to the nearest burnable cell within 5 cells (500 m),
+with a note; if there is none, it is ignored, with a note.
+
+## 2. Fuel models
+
+There is no fuel map for Albania. Each 100 m cell's fuel model is **assigned** from its WorldCover
+2021 class (`sim/fuels.py`, `LANDCOVER_TO_FUEL`):
+
+| WorldCover class | Fuel model | Reason given in code |
+|---|---|---|
+| 10 Tree cover | 9, hardwood litter | Forests mostly broadleaf (oak, beech) and Mediterranean pine; surface fire carried by litter |
+| 20 Shrubland | 6, dormant brush | Maquis and garrigue. Model 4 (chaparral) is the usual upper bound and is tested as an alternative |
+| 30 Grassland | 1, short grass | Cured summer pasture |
+| 40 Cropland | 1, short grass | Cereal stubble. Irrigated fields do not burn like this, so cropland spread is likely overstated |
+| 90 Herbaceous wetland | 3, tall grass | Reed beds in coastal lagoons |
+| 50 Built-up, 60 Bare, 70 Snow, 80 Water, 95 Mangroves, 100 Moss | non-burnable (0) | |
+
+The alternative mapping `LANDCOVER_TO_FUEL_ALT` changes only shrubland, to model 4 (chaparral). It
+can be chosen per run (`fuel_mapping: "alt"`) and is compared in validation (07-validation.md).
+
+Fuel parameters are Anderson (1982) models as tabulated by Albini (1976), in the imperial units of
+Rothermel's equations. The code holds models 1 to 10 (the docstring says "13 standard fuel models",
+but the slash models 11 to 13 are not included; they are not needed by either mapping).
+
+| Model | Name | 1-h | 10-h | 100-h | Live | SAV 1-h (1/ft) | SAV live (1/ft) | Depth (ft) | Moisture of extinction (%) | Wind adjustment factor |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | Short grass | 0.74 | 0 | 0 | 0 | 3500 | 1500 | 1.0 | 12 | 0.4 |
+| 2 | Timber (grass and understory) | 2.00 | 1.00 | 0.50 | 0.50 | 3000 | 1500 | 1.0 | 15 | 0.3 |
+| 3 | Tall grass | 3.01 | 0 | 0 | 0 | 1500 | 1500 | 2.5 | 25 | 0.4 |
+| 4 | Chaparral | 5.01 | 4.01 | 2.00 | 5.01 | 2000 | 1500 | 6.0 | 20 | 0.5 |
+| 5 | Brush | 1.00 | 0.50 | 0 | 2.00 | 2000 | 1500 | 2.0 | 20 | 0.4 |
+| 6 | Dormant brush, hardwood slash | 1.50 | 2.50 | 2.00 | 0 | 1750 | 1500 | 2.5 | 25 | 0.4 |
+| 7 | Southern rough | 1.13 | 1.87 | 1.50 | 0.37 | 1750 | 1550 | 2.5 | 40 | 0.4 |
+| 8 | Closed timber litter | 1.50 | 1.00 | 2.50 | 0 | 2000 | 1500 | 0.2 | 30 | 0.2 |
+| 9 | Hardwood litter | 2.92 | 0.41 | 0.15 | 0 | 2500 | 1500 | 0.2 | 25 | 0.2 |
+| 10 | Timber (litter and understory) | 3.01 | 2.00 | 5.01 | 2.00 | 2000 | 1500 | 1.0 | 25 | 0.2 |
+
+Loads are tons per acre. 10-h and 100-h surface-area-to-volume ratios are fixed at 109 and 30 per
+foot. The wind adjustment factor converts 20 ft wind to midflame wind (Albini and Baughman 1979,
+typical values): open fuels feel more of the wind than litter under a canopy.
+
+Consequence worth knowing: the four models used by the default mapping (1, 3, 6, 9) have **no live
+fuel**, so the live fuel moisture setting (default 90%) has no effect unless the alternative mapping
+(model 4) is chosen.
+
+## 3. Fuel moisture
+
+**Dead fuel** (`rothermel.dead_fuel_moisture`), estimated from air temperature and relative
+humidity each hour:
+
+- 1-h moisture = the Simard (1968) equilibrium moisture content (three humidity regimes: below 10%,
+  10-50%, 50% and above), floored at 2%.
+- 10-h = 1-h + 1 percentage point; 100-h = 1-h + 2 points.
+- Shading, time lag and drying after rain are ignored, except for the rain rule below.
+
+**Rain rule** (`scenario.hourly_weather`): if any of the current or previous five hours had at least
+1 mm of rain, dead fuel moisture is raised to at least 30% for that hour. That is above the moisture
+of extinction of every fuel model used, so spread stops for those hours. Manual weather has no rain;
+the rule only acts on ERA5 hourly weather.
+
+**Live fuel**: one value for the whole run (`live_moisture_pct`, default 90%).
+
+## 4. Rothermel surface spread
+
+`rothermel.rothermel` computes the no-wind, no-slope spread rate R₀ for one fuel bed, following
+Andrews (2018, RMRS-GTR-371). Constants: particle density 32 lb/ft³, low heat content 8,000 BTU/lb,
+total mineral content 0.0555, effective mineral content 0.010.
+
+In words:
+
+1. Weight each fuel class by its surface area to get characteristic SAV σ and the dead and live
+   shares.
+2. Bulk density ρ_b = total load / depth; packing ratio β = ρ_b / 32; optimum packing ratio
+   β_op = 3.348 σ^−0.8189.
+3. Reaction velocity Γ from σ and β/β_op; mineral damping η_s; moisture damping η_M for dead and live
+   fuel from moisture relative to the moisture of extinction (the live moisture of extinction is
+   computed from the dead-to-live fine fuel ratio, as in Albini 1976).
+4. Reaction intensity I_R = Γ × heat content × η_s × (net dead load × η_M,dead + net live load ×
+   η_M,live).
+5. Propagating flux ratio ξ, and heat sink ρ_b × ε × Q_ig from the moisture of each class.
+6. R₀ = I_R ξ / (ρ_b ε Q_ig). If dead moisture reaches the moisture of extinction, R₀ = 0 and the
+   cell does not carry fire.
+
+**Fuel load multiplier.** Treatments and regrowth multiply load and depth by the same factor. Bulk
+density and packing ratio are then unchanged, so R₀ scales in direct proportion to the multiplier and
+fireline intensity (which multiplies I_R by the rate) scales with its square.
+
+## 5. Wind, slope and fire shape
+
+`rothermel.head_fire`:
+
+- **Midflame wind** = ERA5 or typed 10 m wind ÷ 1.15 (10 m to 20 ft) × the fuel model's wind
+  adjustment factor, converted to ft/min.
+- **Wind limit**: midflame wind is capped at 0.9 × I_R, Rothermel's original limit.
+- **Wind factor** φ_w = C U^B (β/β_op)^−E, with C, B, E from σ.
+- **Slope factor** φ_s = 5.275 β^−0.3 tan²(slope).
+- **Combination**: φ_w points downwind, φ_s points upslope; they are added as vectors. The head-fire
+  rate is R_head = R₀ (1 + |φ|), in the direction of the vector sum.
+- **Fire shape**: the effective wind speed that would give the same |φ| is converted to mph, and the
+  length-to-breadth ratio is LB = 0.936 e^(0.2566 U) + 0.461 e^(−0.1548 U) − 0.397, bounded between 1
+  and 8 (Anderson 1983). Eccentricity e = √(LB² − 1) / LB.
+- **Rate in any direction** θ (`ros_direction`): R(θ) = R_head (1 − e) / (1 − e cos(θ − θ_head)),
+  the polar form of an ellipse with the ignition at its rear focus.
+
+**Intensity and flame length** (`byram_kw_m`, `flame_length_m`): Byram intensity
+I = I_R × t_r × R with residence time t_r = 384 / σ minutes (Anderson 1969), converted to kW/m; flame
+length L = 0.0775 I^0.46 metres (Byram 1959).
+
+**Calibration factor.** The engine multiplies R_head by `ros_adj` before computing directional rates
+and intensity. The API default is the value fitted in validation, 0.5
+(`data/processed/validation/calibration.json`, read by `backend/app/sim_api.py`). Because it is
+applied before intensity is computed, it scales intensity and flame length too. It is a correction
+for everything the model leaves out, not physics (07-validation.md).
+
+## 6. The spread engine
+
+### Square grid (`engine._spread`)
+
+The engine finds each cell's fire arrival time with a priority-queue (Dijkstra) search, the same
+idea as FlamMap's minimum-travel-time method, simplified:
+
+1. Ignition cells get their ignition time (0 for the main fire, the chosen time for backburns) and
+   go into a queue ordered by time.
+2. The earliest cell is taken from the queue and marked done. The hour of its arrival time selects
+   the weather (wind speed and direction, dead moisture): weather index = floor(arrival minutes / 60),
+   held at the last hour if the run is longer than the weather series.
+3. Rothermel, wind and slope are evaluated **for that source cell**, giving R_head, its direction and
+   the eccentricity. The cell's head-fire intensity, flame length and head ROS are stored.
+4. For each of 16 moves (8 neighbours plus 8 "knight" moves of two cells and one, which reduce the
+   octagonal look of shapes on a square grid), the rate in the move's direction is R(θ); travel time
+   is distance ÷ rate. If the neighbour's arrival time would improve, it is updated and queued.
+5. Repeat until the queue is empty. Cells with arrival time beyond the run length are cleared.
+
+Details:
+- Distances are cell size × the move's length (100 m, 141 m or 224 m).
+- The rate over a move is the **source** cell's rate; the destination only needs to be burnable.
+- **Natural fuel gaps**: a diagonal or knight move is blocked if both cells it passes between are
+  non-burnable; a cardinal move needs only a burnable destination.
+- There is no fixed time step. The run is event-driven, and the summary samples the arrival times
+  every 10 minutes for the timeline charts.
+- The stored intensity is the head-fire intensity at each cell, whatever direction the fire arrived
+  from: a worst case. Flank and back intensities are lower.
+- The engine is compiled with numba. docs/SIMULATION.md states a 40 × 40 km, 12-hour run takes well
+  under a second (not re-measured here).
+- `edge_hit` records whether the fire reached the edge of the window, which would cut it short.
+
+### H3 hexagons (`sim/hexgrid.py`, `engine._spread_graph`)
+
+The Simulator uses Uber's H3 grid at resolution 10 by default (API `grid: "hex"`): cells average
+about 1.5 ha with edges of about 66 m. Every hexagon has six neighbours at the same distance, so
+spread shows less directional bias than on squares.
+
+- **Mesh**: all H3 cells covering the window, built once per window (docs/SIMULATION.md: about 6 s
+  the first time in a new area) and cached.
+- **Neighbours**: the 6 ring-1 cells and 12 ring-2 cells, 18 directions about every 20°, with the
+  true distance and bearing to each centre. For each ring-2 move the code records the ring-1 cells it
+  passes between, for the fuel-gap and firebreak checks.
+- **Inputs**: each hexagon takes the fuel, slope, aspect and fuel-age values of the 100 m cell under
+  its centre. Population is WorldPop per 100 m cell scaled by the hexagon's area.
+- **Physics** is the same as on squares, with the same weather and calibration factor.
+- **Natural fuel gaps**: a ring-2 move is blocked if every cell it passes between is non-burnable.
+
+docs/SIMULATION.md reports, as an example, 236 ha on hexagons and 276 ha on squares for the same
+12-hour run. The test `test_hex_engine_matches_square_scale_and_firebreak_holds` requires the hex and
+square burned areas of a 6-hour run to be within a factor of two of each other.
+
+## 7. Fuel age after earlier fires
+
+`scenario.build_inputs` reduces fuel where EFFIS mapped earlier fires (area > 0, before the run's
+start date) in the window. For a cell last burned t years ago, load and bed depth are multiplied by
+
+  f(t) = 1 − (1 − f₀) e^(−t/τ)
+
+with residual f₀ = 0.10 after a wildfire. Where fires overlap, the most recent one sets t. Recovery
+times τ (years, assumed values, `REGROWTH_TAU_YEARS`):
+
+| Model | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| τ (years) | 0.4 | 1.5 | 0.4 | 3.0 | 2.5 | 3.0 | 2.5 | 2.0 | 2.0 | 2.5 |
+
+So grass is back to about 93% after one year, shrub (model 6) to about 36% after one year and 67%
+after three, and litter (model 9) to about 45% after one year (computed from the formula). These τ values are assumptions, not fitted.
+Validation excludes the replayed fire itself from this history.
+
+## 8. Weather
+
+### Manual mode (default)
+
+The user sets temperature, minimum humidity, 10 m wind speed and direction, and live fuel moisture
+(API defaults: 33 °C, 25%, 25 km/h from 315°, live 90%). These describe **mid-afternoon**. With the
+daily cycle on (default), each hour gets a weight `day = 0.5 (1 + cos(2π (hour − 15) / 24))`, which is
+1 at 15:00 and 0 at 03:00:
+
+| Variable | Formula | At 03:00 |
+|---|---|---|
+| Temperature | T − 10 (1 − day) | 10 °C cooler |
+| Humidity | RH + (min(2.5 RH, 90) − RH)(1 − day), capped at 100 | 2.5 times higher, at most 90% |
+| Wind speed | W (0.6 + 0.4 day) | 60% of the afternoon value |
+| Wind direction | constant | |
+
+With the cycle off, the afternoon values hold all run. The default start time is 13:00 on
+2024-08-01; the date sets fuel age, the hour sets where in the daily cycle the run begins.
+
+### ERA5 hourly mode
+
+`GET /api/sim/weather` fetches hourly ERA5 (`sim/era5.py`) for a place (rounded to 0.01°) and a past
+date, from the hour of the chosen start, and the run uses those hours in sequence: temperature,
+humidity, wind speed, wind direction and rain. All **estimated**: a ~25 km reanalysis cell.
+
+In both modes wind is **uniform over the window**: there is no terrain steering of wind.
+
+## 9. Spotting
+
+Optional (on by default in the Simulator, off in validation) and seeded, so the same seed gives the
+same result (`test_spotting_is_seeded`). It is a heuristic, not a validated ember transport model.
+
+When a cell burns with head-fire intensity above 1,000 kW/m and the wind is above 5 km/h:
+
+| Step | Rule |
+|---|---|
+| Number of embers | Poisson with mean `spot_rate` × min(intensity / 1,000, 30); `spot_rate` default 0.02 |
+| Distance | Lognormal, median 50 + 10 × wind (km/h) metres, log standard deviation 0.6 |
+| Direction | Downwind plus a normal deviation with standard deviation 0.35 rad (about 20°) |
+| Landing | Must be burnable, not a firebreak, not already burned, inside the window |
+| Ignition chance | 1 / (1 + e^(0.5 (1-h moisture % − 8))): 50% at 8% moisture, lower when wetter |
+| Timing | The spot fire starts 5 minutes after the source cell ignites |
+
+Spot fires can land beyond a firebreak; that is how embers breach breaks in the model.
+
+## 10. What a run reports
+
+`scenario.summarise_core`, every 10 minutes and as totals: burned hectares; "active" hectares
+(ignited in the last 30 minutes); people in burned cells (WorldPop); built-up hectares burned;
+hectares burned by backburns; 90th percentile intensity of cells newly burned in each step; maximum
+head ROS; 90th percentile intensity; maximum flame length; number of spot fires; whether the window
+edge was reached; and settlements (OSM city, town, village) reached, defined as fire within about
+200 m (two 100 m cells, or two H3 rings, about 150 m).
+
+## 11. Checks against reference values
+
+From `tests/test_phases_2_7.py`:
+
+| Test | What it checks |
+|---|---|
+| `test_rothermel_matches_behaveplus` | Head-fire spread at 5 mph midflame wind, 6% dead moisture, no slope, against BehavePlus values in chains per hour: model 1 at 80 (within 20%), model 4 at 76 (within 15%), models 9 and 10 at 8.5 (within 15%) |
+| `test_rothermel_physics_directions` | Drier fuel spreads faster; more wind spreads faster; model 1 does not spread above its 12% moisture of extinction |
+| `test_flame_length_chaparral` | Model 4 flame length between 5 and 7.5 m (BehavePlus about 19 ft) |
+| `test_engine_head_extent_matches_rothermel` | On flat uniform grass, the head fire's extent after 60 minutes matches head ROS × 60 within one cell |
+| `test_engine_symmetry_and_slope` | With no wind and no slope, arrival is symmetric in four directions; on a slope, fire is faster uphill |
+| `test_hex_engine_matches_square_scale_and_firebreak_holds` | Hex mesh has 18 neighbours; hex and square burned areas within a factor of two; a closed ring of 60 m breaks holds a low-intensity fire |
+
+docs/SIMULATION.md quotes, for model 4, 75.6 ch/h simulated against about 76 reference, and a flame
+length of 6.0 m.
+
+## 12. Not modelled
+
+Crown fire; fire-atmosphere coupling and pyroconvection; terrain-channelled wind (wind is uniform);
+suppression of any kind (crews, aircraft, engines); fuel moisture from soil and drought beyond the
+hourly weather (the FWI codes are not used); real fuel structure; spatial variation of weather
+within the window. On squares, firebreaks are drawn at 100 m resolution.
+
+## 13. Assumptions in one list
+
+1. Fuel models assigned from land cover (no fuel map exists).
+2. Dead fuel moisture from equilibrium moisture only, with the simple rain rule.
+3. One live fuel moisture value (which has no effect under the default mapping).
+4. Uniform wind over the window; diurnal cycle shape in manual mode is a fixed assumption.
+5. Fuel recovery times τ and residuals (0.10 wildfire, 0.30 prescribed burn) are assumed.
+6. Spotting parameters are heuristic.
+7. Spread rate between cells uses the source cell only.
+8. One calibration factor (0.5), fitted on squares with spotting off, is also used on hexagons and
+   with spotting on.

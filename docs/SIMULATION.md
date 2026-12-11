@@ -1,0 +1,88 @@
+# Fire-spread simulator
+
+Everything the simulator produces is **simulated**: a hypothetical scenario for planning and
+learning. It is not a forecast of a real fire and must not be used for operational decisions.
+
+## What it models
+
+| Part | Method | Source |
+|---|---|---|
+| Surface spread rate and intensity | Rothermel (1972) with Albini (1976) corrections | `sim/rothermel.py` |
+| Wind and slope | Combined as vectors (Rothermel), elliptical fire shape (Anderson 1983) | `sim/rothermel.py` |
+| Spread over the landscape | Minimum travel time on a 100 m grid, 16-neighbour stencil (Dijkstra) | `sim/engine.py` |
+| Changing weather | Spread rates use the weather of the hour in which each cell ignites | `sim/engine.py` |
+| Fuel | Anderson (1982) fuel models assigned from ESA WorldCover 2021 (see below) | `sim/fuels.py` |
+| Dead fuel moisture | Simard (1968) equilibrium moisture from temperature and humidity; 10-h = 1-h + 1%, 100-h = 1-h + 2% | `sim/rothermel.py` |
+| Fuel age | Earlier EFFIS fires reduce fuel, which regrows: f(t) = 1 − (1 − f0)·e^(−t/τ) | `sim/scenario.py` |
+| Spotting | Optional, seeded: cells above 1,000 kW/m loft embers downwind (lognormal distance); ignition probability falls with fine fuel moisture | `sim/engine.py` |
+
+The engine is compiled with numba. A 40 × 40 km run over 12 hours takes well under a second.
+
+### Checks against reference values (tests/test_phases_2_7.py)
+
+- Head-fire spread at 5 mph midflame wind and 6% moisture matches BehavePlus within 20% for
+  models 1, 4, 9 and 10 (chaparral: 75.6 ch/h simulated, ~76 reference; flame length 6.0 m).
+- On flat uniform grass the simulated head fire reaches the distance Rothermel predicts within one cell.
+- Spread is symmetric with no wind and no slope, and faster uphill than downhill.
+
+## Fuel: the main assumption
+
+There is no fuel map for Albania. Fuel models are assigned from land cover:
+
+| WorldCover class | Fuel model | Reason |
+|---|---|---|
+| Tree cover | 9, hardwood litter | Broadleaf oak/beech and Mediterranean pine; surface fire carried by litter |
+| Shrubland | 6, dormant brush | Maquis/garrigue; model 4 (chaparral) is the upper bound and tested in Phase 7 |
+| Grassland, cropland | 1, short grass | Cured summer pasture and stubble; irrigated fields will be overstated |
+| Herbaceous wetland | 3, tall grass | Reed beds in coastal lagoons |
+| Built-up, bare, water, snow | non-burnable | |
+
+**Known weakness:** inside mapped burn scars WorldCover reports 56% grassland, 35% tree cover and
+7% shrubland, while EFFIS (from CORINE) reports about a third shrubland. WorldCover labels much
+Mediterranean maquis as grass or trees, so shrub fire behaviour is under-represented.
+
+## Interventions
+
+| Intervention | How it acts | Why it is distinct |
+|---|---|---|
+| **Firebreak** | Cells on the line become a barrier with a cleared width in metres. Fire can cross only if the flame length at the approaching cell exceeds that width, or by spotting. | Passive: removes fuel in a strip. Works against low-intensity fire; fails against long flames and embers. |
+| **Prescribed burn** | Fuel load and bed depth in the polygon drop to 30% and regrow with the fuel-type recovery curve (grass τ = 0.4 years, shrub τ = 3, litter τ = 2). | Area treatment done in advance. Lowers spread rate and intensity, and loses effect as fuel regrows. |
+| **Backburn** | Ignitions along a line at a chosen time; they spread by the same physics and consume fuel ahead of the main fire. A held control line (default 8 m) is placed on the side away from the fire. | Active and time-critical: too late and the main fire arrives first; in strong wind the backburn itself can escape. |
+
+Results always show the same fire without interventions (same weather, fuel and random seed), so
+the difference is caused by the interventions alone.
+
+### Intervention search (Phase 7)
+
+- **Best firebreak**: tries straight breaks across the main spread direction at several distances
+  and offsets. A position counts only if a crew building at the given rate (default 0.5 km/h)
+  finishes before the unchecked fire arrives. Ranked by burned area or by people in burned cells.
+- **Backburn timing**: reruns a backburn at 30-minute steps and plots total burned area against
+  lighting time, with the no-backburn result as reference.
+
+These rankings are only as good as the simulator.
+
+## Not modelled
+
+Crown fire, fire-atmosphere coupling and pyroconvection, terrain-channelled wind (wind is uniform
+over the domain), suppression (crews, aircraft, engines), fuel moisture from soil and drought
+beyond the weather inputs, and real fuel structure. Firebreaks are drawn at 100 m resolution.
+
+## Calibration
+
+A single spread-rate factor (`ros_adj`) is fitted in Phase 7 so that, on fires from 2016–2022,
+the median simulated area at the EFFIS duration matches the observed area. It absorbs suppression
+and fuel-map error. It is a correction factor, not physics, and the Simulator says so.
+
+## Grids: H3 hexagons (default) or 100 m squares
+
+The Simulator runs on Uber's H3 hexagonal grid by default (`sim/hexgrid.py`, resolution 10:
+~1.5 ha cells, ~66 m edges). Hexagons have six neighbours at equal distance, so spread shows less
+directional bias than on squares. The engine uses ring-1 and ring-2 neighbours (18 directions).
+Each hexagon takes the landscape values of the 100 m cell under its centre, so both grids share
+the same inputs. In tests the two grids give burned areas of the same order (for example
+236 ha on hexagons and 276 ha on squares for the same 12-hour run).
+
+Differences: a hex firebreak can be jumped only if it is one cell thick (squares allow up to five
+cells); the firebreak search runs on squares; calibration and validation were done on squares.
+The first run in a new area builds its hexagon mesh (~6 s); later runs there take well under a second.

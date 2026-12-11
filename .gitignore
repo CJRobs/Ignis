@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+data/raw/
+data/processed/
+node_modules/
+frontend/dist/
+.DS_Store
+frontend/public/vendor/
+catboost_info/
+.pytest_cache/
+cinis-design-pack.zip
