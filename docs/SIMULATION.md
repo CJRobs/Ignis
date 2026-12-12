@@ -85,11 +85,12 @@ and fuel-map error. It is a correction factor, not physics, and the Simulator sa
 ## Grids: H3 hexagons (default) or 100 m squares
 
 The Simulator runs on Uber's H3 hexagonal grid by default (`sim/hexgrid.py`, resolution 10:
-~1.5 ha cells, ~66 m edges). Hexagons have six neighbours at equal distance, so spread shows less
-directional bias than on squares. The engine uses ring-1 and ring-2 neighbours (18 directions).
+~1.5 ha cells, centres ~140 m apart). Fire spreads in 24 directions, never more than 19.6° apart
+(squares: 16 directions, gaps up to 26.6°): the 6 adjacent cells, 6 off-axis ring-2 cells and 12
+off-axis ring-3 cells. Ring-3 moves are allowed only through uniform fuel and never cross a firebreak.
 Each hexagon takes the landscape values of the 100 m cell under its centre, so both grids share
-the same inputs. In tests the two grids give burned areas of the same order (for example
-236 ha on hexagons and 276 ha on squares for the same 12-hour run).
+the same inputs. Over 24-hour test runs the hexagon grid burns 1.03× (no wind) and 1.10× (15 km/h)
+the square grid's area (methodology chapter 05, section 6).
 
 Differences: a hex firebreak can be jumped only if it is one cell thick (squares allow up to five
 cells); the firebreak search runs on squares; calibration and validation were done on squares.

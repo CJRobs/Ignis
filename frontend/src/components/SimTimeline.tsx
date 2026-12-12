@@ -19,6 +19,17 @@ interface Props {
 const SPEEDS = [1, 2, 5, 10, 20, 30, 60, 120, 300, 600, 1200] as const
 const DEFAULT_SPEED = SPEEDS.indexOf(10)
 
+const Icon = ({ d }: { d: string }) => (
+  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="currentColor"><path d={d} /></svg>
+)
+const ICONS = {
+  start: 'M3 2.5h2v11H3zM13 2.5v11L6 8z',
+  slower: 'M8 3v10L1.5 8zM14.5 3v10L8 8z',
+  play: 'M4.5 2.5v11l9-5.5z',
+  pause: 'M4 2.5h3v11H4zM9 2.5h3v11H9z',
+  faster: 'M1.5 3v10L8 8zM8 3v10l6.5-5z',
+}
+
 const fmtWall = (sec: number) => {
   const s = Math.max(0, Math.round(sec))
   const h = Math.floor(s / 3600)
@@ -93,17 +104,17 @@ export function SimTimeline({ minutes, t, setT, start, burned, label, autoplay }
   const maxA = Math.max(1, ...burned.scenario, ...(burned.baseline ?? []))
   const path = (vals: number[]) => vals.map((v, i) => `${i ? 'L' : 'M'}${(burned.t_min[i] / minutes) * 1000},${100 - (v / maxA) * 94}`).join(' ')
   const clock = fmtClock(t, start)
-  const idx = Math.min(burned.t_min.length - 1, Math.round(t / (burned.t_min[1] - burned.t_min[0] || 10)))
+  const idx = Math.min(burned.t_min.length - 1, Math.floor(t / (burned.t_min[1] - burned.t_min[0] || 10))) // same rule as the analytics panel
   const hours = Array.from({ length: Math.floor(minutes / 60) + 1 }, (_, h) => h)
   const tickEvery = minutes > 24 * 60 ? 6 : minutes > 12 * 60 ? 3 : 1
 
   return (
     <footer className="timeline">
       <div className="tl-controls">
-        <button onClick={() => { setPlaying(false); setT(0) }} aria-label="Back to ignition" title="Back to ignition">⏮</button>
-        <button onClick={slower} disabled={speed === 0} aria-label="Slower" title="Slower ( , )">⏪</button>
-        <button className="play" onClick={toggle} aria-label={playing ? 'Pause' : 'Play'} title="Play / pause (space)">{playing ? '❚❚' : '▶'}</button>
-        <button onClick={faster} disabled={speed === SPEEDS.length - 1} aria-label="Faster" title="Faster ( . )">⏩</button>
+        <button onClick={() => { setPlaying(false); setT(0) }} aria-label="Back to ignition" title="Back to ignition"><Icon d={ICONS.start} /></button>
+        <button onClick={slower} disabled={speed === 0} aria-label="Slower" title="Slower ( , )"><Icon d={ICONS.slower} /></button>
+        <button className="play" onClick={toggle} aria-label={playing ? 'Pause' : 'Play'} title="Play / pause (space)"><Icon d={playing ? ICONS.pause : ICONS.play} /></button>
+        <button onClick={faster} disabled={speed === SPEEDS.length - 1} aria-label="Faster" title="Faster ( . )"><Icon d={ICONS.faster} /></button>
         <span className="tl-speed" title={fmtRate(rate)} aria-live="polite">{SPEEDS[speed]}×</span>
         <span className="prov simulated">simulated</span>
         <div className="tl-readout">

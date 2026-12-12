@@ -224,21 +224,53 @@ The same controls play square and H3 hexagon runs. Newly reached cells brighten 
 drawn as actively flaming for 45 simulated minutes after the front arrives. Both are display
 choices, not physics: flaming residence time in fine fuels is seconds to minutes (Anderson 1969).
 
+The map redraws every animation frame; the figures and charts beside it update four times a second,
+which is enough to read and keeps playback smooth on slower machines. After each run the map zooms
+to fit everything the fire (and its no-intervention baseline) burned, at least 2 km across.
+
 ### H3 hexagons (`sim/hexgrid.py`, `engine._spread_graph`)
 
 The Simulator uses Uber's H3 grid at resolution 10 by default (API `grid: "hex"`): cells average
-about 1.5 ha with edges of about 66 m. Every hexagon has six neighbours at the same distance, so
-spread shows less directional bias than on squares.
+about 1.5 ha, and cell centres over Albania are about 140 m apart (measured: 138–141 m). Every
+hexagon has six neighbours at the same distance.
 
-- **Mesh**: all H3 cells covering the window, built once per window (docs/SIMULATION.md: about 6 s
-  the first time in a new area) and cached.
-- **Neighbours**: the 6 ring-1 cells and 12 ring-2 cells, 18 directions about every 20°, with the
-  true distance and bearing to each centre. For each ring-2 move the code records the ring-1 cells it
-  passes between, for the fuel-gap and firebreak checks.
+- **Mesh**: all H3 cells covering the window, built once per window and cached. Neighbour tables come
+  from H3 local IJ coordinates (every cell on one planar lattice, so a neighbour is a fixed offset and
+  the whole table is a few array lookups), checked against `h3.grid_ring` on a sample of cells. About
+  0.5 s for a 40 km window (94,644 cells), measured on the development machine; the earlier
+  cell-by-cell build took 5.8 s.
+- **Neighbours and directions**: 24 spread directions, never more than 19.6° apart (measured; 10.6°
+  minimum). The square grid's 16-cell stencil leaves gaps of up to 26.6°.
+
+  | Columns | Cells | Distance | Directions | Used for |
+  |---|---|---|---|---|
+  | 0–5 | ring 1, the six adjacent cells | ~140 m | 60° apart | spread |
+  | 6–11 | ring 2, off-axis (between two ring-1 directions) | ~240 m | +30° from ring 1 | spread |
+  | 12–23 | ring 3, off-axis | ~365–375 m | ±19.1° from ring 1 | spread, uniform fuel only |
+  | 24–29 | ring 2, on-axis | ~280 m | same as ring 1 | jumping a one-cell firebreak only |
+
+  An earlier version used all 12 ring-2 cells and described them as "18 directions about every
+  20°". Six of those repeat the ring-1 directions, so there were 12 distinct directions 30° apart,
+  and the repeated ones let fire skip the cell in between at the source cell's rate. They are now
+  kept only for firebreak jumps.
+- **Cells a move passes between** (`via`): for an off-axis ring-2 move, the two ring-1 cells it
+  passes between; for ring-3 and on-axis ring-2 moves, the cells on the H3 line from the centre
+  (`h3.grid_path_cells`). On a hexagonal grid, two connected chains of cells that cross must share
+  a cell, so a move can never slip through a firebreak drawn as a connected chain.
 - **Inputs**: each hexagon takes the fuel, slope, aspect and fuel-age values of the 100 m cell under
   its centre. Population is WorldPop per 100 m cell scaled by the hexagon's area.
 - **Physics** is the same as on squares, with the same weather and calibration factor.
-- **Natural fuel gaps**: a ring-2 move is blocked if every cell it passes between is non-burnable.
+- **Natural fuel gaps**: an off-axis ring-2 move is blocked if both cells it passes between are
+  non-burnable.
+- **Long moves (ring 3)** carry the source cell's spread rate for ~370 m, so they are allowed only
+  where the two cells between and the destination have the same fuel model as the source, and they
+  never cross a firebreak. Without this rule, fast fuel "tunnels" through slower fuel: on the test
+  scenario below the hexagon grid burned 1.46× the square grid's area, against 1.03× with it.
+- **Hexagons against squares** (24-hour runs at 20.15°E 39.9°N, 38 °C, 12% humidity, no diurnal
+  cycle, calibration 1.0, spotting off; measured): no wind 1,025 ha on hexagons against 999 ha on
+  squares (1.03); 15 km/h wind 4,510 ha against 4,114 ha (1.10). The previous 18-neighbour mesh gave
+  1.16 and 1.12. Small fires differ more, because a 1.5 ha hexagon is a coarse unit: a 6-hour
+  no-wind run gave 20 ha against 12 ha.
 
 docs/SIMULATION.md reports, as an example, 236 ha on hexagons and 276 ha on squares for the same
 12-hour run. The test `test_hex_engine_matches_square_scale_and_firebreak_holds` requires the hex and
@@ -327,7 +359,8 @@ From `tests/test_phases_2_7.py`:
 | `test_flame_length_chaparral` | Model 4 flame length between 5 and 7.5 m (BehavePlus about 19 ft) |
 | `test_engine_head_extent_matches_rothermel` | On flat uniform grass, the head fire's extent after 60 minutes matches head ROS × 60 within one cell |
 | `test_engine_symmetry_and_slope` | With no wind and no slope, arrival is symmetric in four directions; on a slope, fire is faster uphill |
-| `test_hex_engine_matches_square_scale_and_firebreak_holds` | Hex mesh has 18 neighbours; hex and square burned areas within a factor of two; a closed ring of 60 m breaks holds a low-intensity fire |
+| `test_hex_engine_matches_square_scale_and_firebreak_holds` | Hex mesh has 30 neighbour columns (24 spread directions + 6 firebreak jumps); hex and square burned areas within a factor of two; a closed ring of 60 m breaks holds a low-intensity fire |
+| `test_hex_directions_are_even_and_match_h3` | 24 distinct directions with no gap over 21°; neighbour columns match H3's own rings; each ring-3 move's two cells between form a connected H3 path |
 
 docs/SIMULATION.md quotes, for model 4, 75.6 ch/h simulated against about 76 reference, and a flame
 length of 6.0 m.

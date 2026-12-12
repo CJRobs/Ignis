@@ -231,7 +231,7 @@ def test_hex_engine_matches_square_scale_and_firebreak_holds():
            "weather": {"temp_c": 35, "rh_pct": 20, "wind_kmh": 30, "wind_from_deg": 0}}
     _, _, sq = sc.run(scn)
     _, hx, h = hexgrid.run(scn)
-    assert hx["m"]["nbr"].shape[1] == 18
+    assert hx["m"]["nbr"].shape[1] == 30  # 24 spread directions + 6 firebreak-jump moves
     a, b = sq["totals"]["burned_ha"], h["totals"]["burned_ha"]
     assert a > 0 and 0.5 < b / a < 2.0  # same physics, different mesh: same order of magnitude
     # A closed square of wide firebreaks around the ignition keeps a low-intensity fire inside.
@@ -239,6 +239,29 @@ def test_hex_engine_matches_square_scale_and_firebreak_holds():
     ring = [[20.15 - d, 39.9 - d], [20.15 + d, 39.9 - d], [20.15 + d, 39.9 + d], [20.15 - d, 39.9 + d], [20.15 - d, 39.9 - d]]
     _, _, boxed = hexgrid.run({**scn, "interventions": [{"type": "firebreak", "line": ring, "width_m": 60}]})
     assert boxed["totals"]["burned_ha"] < b and boxed["totals"]["burned_ha"] < 2 * 2 * 1.2 * 100  # inside ~2x2 km
+
+
+@needs_grid
+def test_hex_directions_are_even_and_match_h3():
+    import h3
+
+    from sim import hexgrid
+    from sim import scenario as sc
+
+    win = sc.make_window(sc.TO_METRIC.transform(20.15, 39.9), 20)
+    m = hexgrid.mesh(win.row0, win.col0, win.height, win.width)
+    i = int(np.nonzero(~m["is_edge"] & (m["nbr"] >= 0).all(axis=1))[0][len(m["cells"]) // 4])
+    bearings = np.sort(np.degrees(m["az"][i, :hexgrid.K_JUMP]) % 360)
+    gaps = np.diff(np.append(bearings, bearings[0] + 360))
+    assert len(set(np.round(bearings))) == 24 and gaps.max() < 21  # no repeated directions, no wide gaps
+    c = m["cells"][i]
+    assert {m["cells"][j] for j in m["nbr"][i, :6]} == set(h3.grid_ring(c, 1))
+    assert {m["cells"][j] for j in m["nbr"][i, 6:12]} | {m["cells"][j] for j in m["nbr"][i, 24:]} == set(h3.grid_ring(c, 2))
+    assert {m["cells"][j] for j in m["nbr"][i, 12:24]} <= set(h3.grid_ring(c, 3))
+    for k in range(12, 24):  # a ring-3 move passes through two cells that link it to the centre
+        a, b = m["via"][i, k]
+        path = [c, m["cells"][a], m["cells"][b], m["cells"][m["nbr"][i, k]]]
+        assert all(h3.grid_distance(p, q) == 1 for p, q in zip(path, path[1:]))
 
 
 @pytest.mark.skipif(not (PROCESSED / "model_table.csv").exists(), reason="model table not built")

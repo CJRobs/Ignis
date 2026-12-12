@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Start the whole platform locally: API on :8000, web app on :5173.
 # First run also creates the Python env, downloads the data and installs frontend packages.
+#
+#   ./scripts/dev.sh         optimised build of the web app (smooth playback; rebuilds on each start)
+#   ./scripts/dev.sh --dev   development server with hot reload (slower: React's dev checks run every frame)
 set -euo pipefail
+MODE=${1:-}
 cd "$(dirname "$0")/.."
 
 if [ ! -d .venv ]; then
@@ -36,5 +40,13 @@ fi
 API_PID=$!
 trap 'kill "$API_PID" 2>/dev/null' EXIT
 
-echo "Open http://localhost:5173"
-cd frontend && npx vite --port 5173
+cd frontend
+if [ "$MODE" = "--dev" ]; then
+  echo "Open http://localhost:5173 (development server, hot reload)"
+  npx vite --port 5173
+else
+  echo "Building the web app…"
+  npx vite build --logLevel warn
+  echo "Open http://localhost:5173"
+  npx vite preview --port 5173 --strictPort  # serves frontend/dist; /api is proxied to :8000 (vite.config.ts)
+fi

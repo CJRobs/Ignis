@@ -1,4 +1,5 @@
-import type { HexGrid, SimGrid } from './types'
+import { cellToLatLng } from 'h3-js'
+import type { HexGrid, LonLat, SimGrid } from './types'
 
 /** Decoded simulation grid (Web Mercator, row 0 = north). */
 export interface DecodedGrid {
@@ -115,4 +116,37 @@ export function hexRows(g: HexGrid, baseline?: HexGrid | null): HexRow[] {
     })
   }
   return rows
+}
+
+const mercY = (lat: number) => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360))
+const latFromMercY = (y: number) => (360 / Math.PI) * Math.atan(Math.exp(y)) - 90
+
+/**
+ * Box around everything a run burned (and the ignitions), as [[west, south], [east, north]], for
+ * zooming the map to the fire. Never smaller than about `minKm` across, so a small fire is shown in
+ * its surroundings rather than filling the screen.
+ */
+export function fireExtent(grid: DecodedGrid | null, hexes: HexRow[] | null, ignitions: { lon: number; lat: number }[], minKm = 2): [LonLat, LonLat] | null {
+  let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity
+  const add = (lon: number, lat: number) => { w = Math.min(w, lon); e = Math.max(e, lon); s = Math.min(s, lat); n = Math.max(n, lat) }
+  ignitions.forEach((p) => add(p.lon, p.lat))
+  if (grid) {
+    const [gw, gs, ge, gn] = grid.bounds
+    const yn = mercY(gn), ys = mercY(gs)
+    for (let i = 0; i < grid.arrival.length; i++) {
+      if (grid.arrival[i] < 0) continue
+      const r = Math.floor(i / grid.width), c = i % grid.width
+      add(gw + ((c + 0.5) / grid.width) * (ge - gw), latFromMercY(yn - ((r + 0.5) / grid.height) * (yn - ys)))
+    }
+  }
+  hexes?.forEach((h) => {
+    if (h.arrival < 0 && h.base < 0) return
+    const [lat, lon] = cellToLatLng(h.id)
+    add(lon, lat)
+  })
+  if (!Number.isFinite(w)) return null
+  const half = minKm / 2
+  const cx = (w + e) / 2, cy = (s + n) / 2
+  const dLat = half / 111, dLon = half / (111 * Math.cos((cy * Math.PI) / 180))
+  return [[Math.min(w, cx - dLon), Math.min(s, cy - dLat)], [Math.max(e, cx + dLon), Math.max(n, cy + dLat)]]
 }

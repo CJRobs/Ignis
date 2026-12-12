@@ -279,8 +279,10 @@ def spread(fuel, tan_slope, upslope, fuel_tab, ignitions, weather, *, load_mult=
 
 # ---------------------------------------------------------------------------
 # Graph version: the same physics on any cell layout given as neighbour lists.
-# Used for H3 hexagons (sim/hexgrid.py): each cell lists its 6 ring-1 and 12 ring-2 neighbours,
-# with the distance and compass bearing to each, and the ring-1 cells a ring-2 move passes between.
+# Used for H3 hexagons (sim/hexgrid.py): each cell lists its neighbours with the distance and compass
+# bearing to each, and up to two cells each move passes between. Columns k >= k_long are long moves
+# (never cross a firebreak, blocked by any non-burnable cell between); columns k >= k_jump are used
+# only to jump a firebreak.
 # ---------------------------------------------------------------------------
 
 @nb.njit(cache=True)
@@ -288,7 +290,7 @@ def _spread_graph(fuel, tan_slope, upslope, load_mult, barrier_w, fuel_tab,
                   nbr, dist, az, via, ign_i, ign_t, ign_kind,
                   wind_kmh, wind_from_deg, m1, m10, m100, mlive,
                   t_max, ros_adj, spotting, spot_rate, seed,
-                  cx, cy, lookup, lx0, ly0, lres, is_edge, accel=0.0):
+                  cx, cy, lookup, lx0, ly0, lres, is_edge, accel=0.0, k_long=1 << 30, k_jump=1 << 30):
     N, K = nbr.shape
     arrival = np.full(N, np.inf)
     intensity = np.zeros(N, dtype=np.float32)
@@ -359,9 +361,24 @@ def _spread_graph(fuel, tan_slope, upslope, load_mult, barrier_w, fuel_tab,
                     gap += 1
             if blocked_w > 0:
                 # Cannot land in a break; can jump one break cell if flames are longer than its width.
-                if barrier_w[j] > 0:
+                # Long moves (k_long <= k < k_jump) never cross a break.
+                if barrier_w[j] > 0 or (k >= k_long and k < k_jump):
                     continue
                 if flame_length_m(byram_kw_m(ir, sigma, fac * rk / FT_PER_MIN_TO_M_PER_MIN)) <= blocked_w:
+                    continue
+            elif k >= k_jump:
+                continue  # jump-only move and there is no break to jump
+            elif k >= k_long:
+                # A long move carries the source cell's rate the whole way, so it is allowed only
+                # through uniform fuel: it may not skip a non-burnable cell or a different fuel.
+                if gap > 0 or fuel[j] != fuel[i]:
+                    continue
+                mixed = False
+                for v in range(2):
+                    p = via[i, k, v]
+                    if p >= 0 and fuel[p] != fuel[i]:
+                        mixed = True
+                if mixed:
                     continue
             elif nvia > 0 and gap == nvia:
                 continue  # every cell between is non-burnable

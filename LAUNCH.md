@@ -28,9 +28,14 @@ The script does the following, and skips any step whose output already exists:
 1. Creates the Python environment in `.venv/`.
 2. Downloads and builds every dataset into `data/` (see section 3).
 3. Installs the frontend packages into `frontend/node_modules/`.
-4. Starts the API on port 8000 and the web app on port 5173.
+4. Builds the web app and starts the API on port 8000 and the web app on port 5173.
 
 Press `Ctrl+C` to stop both servers.
+
+The script serves an optimised build of the web app, rebuilt on each start (a few seconds). If you
+are changing the frontend code, use `./scripts/dev.sh --dev` instead: changes appear as you save, but
+playback is less smooth, because React's development checks run on every frame. Measured with the
+CPU slowed 4×: about 21 frames per second in development mode, 55 to 58 in the optimised build.
 
 ## 3. The first run takes an hour or more
 
@@ -68,8 +73,10 @@ uv pip install --python .venv pytest httpx      # only needed to run the tests
 # API with auto-reload, on http://localhost:8000 (interactive docs at /docs)
 .venv/bin/uvicorn backend.app.main:app --reload --port 8000
 
-# Web app, in a second terminal
+# Web app, in a second terminal: development server with hot reload
 cd frontend && npm install && npx vite --port 5173
+# or the optimised build, as dev.sh serves it
+cd frontend && npx vite build && npx vite preview --port 5173
 ```
 
 To rebuild a dataset, delete its output file (the second column in section 3) and run the script again.
@@ -79,7 +86,7 @@ To rebuild a dataset, delete its output file (the second column in section 3) an
 1. Open the **Simulator** tab.
 2. Click the map to place an ignition.
 3. Optionally, click **Real weather (ERA5)** to load the hourly weather for that place and date.
-4. Click **Run simulation**. The run takes a second or two.
+4. Click **Run simulation**. The run takes a second or two, and the map zooms to fit the fire.
 5. The run rewinds to ignition and plays at **10×** real time (ten simulated minutes every real
    minute). The controls are in the timeline at the bottom, for both hexagon and square grids:
 

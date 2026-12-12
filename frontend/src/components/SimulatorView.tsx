@@ -7,7 +7,7 @@ import { api } from '../lib/api'
 import type {
   BackburnTiming, FirebreakSearch, Intervention, LonLat, RasterMeta, ScenarioSpec, SimDefaults, SimResponse,
 } from '../lib/types'
-import { ARRIVAL_COLORS, cellColor, decodeGrid, hexRows, INTENSITY_CLASSES, renderFrame, SIM_COLORS, type DecodedGrid, type HexRow } from '../lib/simRender'
+import { ARRIVAL_COLORS, cellColor, decodeGrid, fireExtent, hexRows, INTENSITY_CLASSES, renderFrame, SIM_COLORS, type DecodedGrid, type HexRow } from '../lib/simRender'
 import { BASEMAPS, CN, compass, fmtHa, hexToRgb } from '../lib/style'
 import { BaseMap } from './BaseMap'
 import { SimTimeline } from './SimTimeline'
@@ -21,6 +21,21 @@ const TOOL_HELP: Record<Exclude<Tool, null>, string> = {
   firebreak: 'Click to add points along the firebreak; double-click to finish.',
   prescribed_burn: 'Click the corners of the treated area; double-click to finish.',
   backburn: 'Click along the line to light; double-click to finish. A held control line is added on the side away from the fire.',
+}
+
+/**
+ * The value, updated at most every `ms` milliseconds (trailing). Playback moves t every animation
+ * frame; the map needs that, but the charts and figures beside it only need a few updates a second.
+ */
+function useThrottled<T>(value: T, ms: number): T {
+  const [v, setV] = useState(value)
+  const last = useRef(0)
+  useEffect(() => {
+    const wait = Math.max(0, last.current + ms - performance.now())
+    const id = setTimeout(() => { last.current = performance.now(); setV(value) }, wait)
+    return () => clearTimeout(id)
+  }, [value, ms])
+  return v
 }
 
 export interface SimSeed {
@@ -51,6 +66,7 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
   const mapRef = useRef<MapRef>(null)
   const [seedKey, setSeedKey] = useState<number | null>(null)
   const [playKey, setPlayKey] = useState(0) // bumped after each run so playback starts from ignition
+  const tPanel = useThrottled(t, 250)
 
   useEffect(() => {
     api.simDefaults().then((d) => {
@@ -97,6 +113,13 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
     baseline: result.baseline?.grid ? decodeGrid(result.baseline.grid) : null,
   } : null, [result])
   const hexes = useMemo(() => (result?.scenario.hex ? hexRows(result.scenario.hex, result.baseline?.hex) : null), [result])
+
+  // After each run, frame the whole fire (final perimeter and the baseline's) so it is never off-screen or a speck.
+  useEffect(() => {
+    if (!result || !ranSpec) return
+    const box = fireExtent(grids?.baseline ?? grids?.scenario ?? null, hexes, JSON.parse(ranSpec).ignitions)
+    if (box) mapRef.current?.fitBounds(box, { padding: { top: 90, bottom: 60, left: 300, right: 60 }, maxZoom: 15, duration: 1200 })
+  }, [result, ranSpec, grids, hexes])
 
   // Burned cells are coloured by when the fire reached them, in quarters of the run that was made.
   const horizon: number | undefined = ranSpec ? JSON.parse(ranSpec).hours * 60 : undefined
@@ -355,7 +378,7 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
               <button className={(spec.grid ?? 'hex') === 'hex' ? 'on' : ''} onClick={() => set({ grid: 'hex' })}>H3 hexagons</button>
               <button className={spec.grid === 'square' ? 'on' : ''} onClick={() => set({ grid: 'square' })}>100 m squares</button>
             </div>
-            <span className="muted small">Uber H3 resolution 10 (~1.5 ha cells, 6 equal neighbours). A new area takes a few seconds to mesh the first time.</span>
+            <span className="muted small">Uber H3 resolution 10 (~1.5 ha cells). Fire spreads in 24 directions, never more than 20° apart; squares use 16.</span>
           </div>
           <Slider label="Domain" value={spec.domain_km} min={10} max={80} step={5} unit="km square" onChange={(v) => set({ domain_km: v })} />
         </section>
@@ -403,7 +426,7 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
         </BaseMap>
       </main>
 
-      <SimAnalytics result={result} t={t} start={JSON.parse(ranSpec ?? JSON.stringify(spec)).start} stale={stale}
+      <SimAnalytics result={result} t={tPanel} start={JSON.parse(ranSpec ?? JSON.stringify(spec)).start} stale={stale}
         assumptions={defaults.assumptions} timing={timing} interventions={spec.interventions} />
 
       <SimTimeline minutes={minutes} t={Math.min(t, minutes)} setT={setT} start={JSON.parse(ranSpec ?? JSON.stringify(spec)).start}
