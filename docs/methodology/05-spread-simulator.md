@@ -173,21 +173,104 @@ Details:
   under a second (not re-measured here).
 - `edge_hit` records whether the fire reached the edge of the window, which would cut it short.
 
+### Acceleration from a point ignition
+
+Rothermel gives an equilibrium (steady-state) rate. A fire lit from a point takes time to reach it:
+the flaming front is narrow at first and has not yet built up the heat flux of a mature front.
+McAlpine and Wakimoto (1991) measured this build-up in 29 wind-tunnel fires and fitted exponential
+curves. The Canadian Fire Behavior Prediction (FBP) System adopted the exponential form (Forestry
+Canada Fire Danger Group 1992, ST-X-3):
+
+- eq. 70, rate at x minutes after ignition: R(x) = R_eq · (1 − e^(−a·x))
+- eq. 71, head distance covered by then: D(x) = R_eq · (x + (e^(−a·x) − 1) / a)
+- eq. 72, a = 0.115 per minute for point-source fires in open fuel types (FBP types C-1, O-1, S-1
+  to S-3, D-1). The closed-canopy correction in eq. 72 depends on crown fraction burned, and this
+  engine has no crown fire, so the open-fuel value is used everywhere.
+
+With a = 0.115 the fire reaches 50% of its equilibrium rate after 6 minutes, 90% after 20 minutes
+and 99% after 40 minutes. Far from the ignition the head runs 1/a ≈ 8.7 minutes behind an
+equilibrium fire, so the effect matters most for the first hour and for small or short fires.
+
+How the engine applies it (`accel_frac`, `accel_arrival` in `sim/engine.py`):
+
+- Every burning cell carries the ignition time t0 of the fire that reached it. Main-fire ignitions
+  start at their ignition time; **spot fires start a new build-up** when they land; **backburns** are
+  line ignitions, which reach equilibrium much faster than point fires, and are treated as already
+  at equilibrium (an assumption).
+- A move of length d leaving at time t, with directional equilibrium rate R(θ), arrives at the time
+  T that satisfies D(T − t0) − D(t − t0) = d / R(θ), the exact integral of eq. 70 along the move.
+  It is solved by Newton's method from the right (D is convex and increasing, so this converges
+  monotonically). Arrival is still monotonic in departure time, so the Dijkstra search stays valid.
+- The intensity, flame length and ROS stored for a cell, the firebreak breach test and the
+  spotting threshold all use R_eq · (1 − e^(−a·(t − t0))) at the moment the cell starts burning.
+- The same rate fraction applies to head, flank and back, as in the FBP System.
+- Scenario runs (`acceleration: true`, the default; Simulator: "Build-up from ignition") use it.
+  `engine.spread` defaults to `accel=0`, so the validation replays and the calibration factor
+  remain on the equilibrium rate. For multi-hour fires the difference is under nine minutes of head
+  travel, but the calibration should be refitted with acceleration on (07-validation.md).
+
+Tests: `test_acceleration_follows_fbp_equations` checks eq. 70 (90% at 20.0 minutes), recovers t
+from eq. 71 to 10⁻⁵ minutes, and checks that two half moves equal one whole move;
+`test_engine_acceleration_delays_the_head_by_one_over_a` checks that on flat grass the far downwind
+arrival lags the equilibrium run by 1/a within half a minute.
+
+### Watching a run unfold
+
+The engine returns an arrival time for every cell, so the browser can replay a run at any speed
+without re-running it. After each run the Simulator rewinds to ignition and plays at 10× real time
+(ten simulated minutes per real minute). Rewind and fast-forward buttons step the speed through
+1×, 2×, 5×, 10×, 20×, 30×, 60×, 120×, 300×, 600× and 1200× (at 1200× a 12-hour run plays in 36 seconds).
+The same controls play square and H3 hexagon runs. Newly reached cells brighten over their first five simulated minutes, and cells are
+drawn as actively flaming for 45 simulated minutes after the front arrives. Both are display
+choices, not physics: flaming residence time in fine fuels is seconds to minutes (Anderson 1969).
+
+The map redraws every animation frame; the figures and charts beside it update four times a second,
+which is enough to read and keeps playback smooth on slower machines. After each run the map zooms
+to fit everything the fire (and its no-intervention baseline) burned, at least 2 km across.
+
 ### H3 hexagons (`sim/hexgrid.py`, `engine._spread_graph`)
 
 The Simulator uses Uber's H3 grid at resolution 10 by default (API `grid: "hex"`): cells average
-about 1.5 ha with edges of about 66 m. Every hexagon has six neighbours at the same distance, so
-spread shows less directional bias than on squares.
+about 1.5 ha, and cell centres over Albania are about 140 m apart (measured: 138–141 m). Every
+hexagon has six neighbours at the same distance.
 
-- **Mesh**: all H3 cells covering the window, built once per window (docs/SIMULATION.md: about 6 s
-  the first time in a new area) and cached.
-- **Neighbours**: the 6 ring-1 cells and 12 ring-2 cells, 18 directions about every 20°, with the
-  true distance and bearing to each centre. For each ring-2 move the code records the ring-1 cells it
-  passes between, for the fuel-gap and firebreak checks.
+- **Mesh**: all H3 cells covering the window, built once per window and cached. Neighbour tables come
+  from H3 local IJ coordinates (every cell on one planar lattice, so a neighbour is a fixed offset and
+  the whole table is a few array lookups), checked against `h3.grid_ring` on a sample of cells. About
+  0.5 s for a 40 km window (94,644 cells), measured on the development machine; the earlier
+  cell-by-cell build took 5.8 s.
+- **Neighbours and directions**: 24 spread directions, never more than 19.6° apart (measured; 10.6°
+  minimum). The square grid's 16-cell stencil leaves gaps of up to 26.6°.
+
+  | Columns | Cells | Distance | Directions | Used for |
+  |---|---|---|---|---|
+  | 0–5 | ring 1, the six adjacent cells | ~140 m | 60° apart | spread |
+  | 6–11 | ring 2, off-axis (between two ring-1 directions) | ~240 m | +30° from ring 1 | spread |
+  | 12–23 | ring 3, off-axis | ~365–375 m | ±19.1° from ring 1 | spread, uniform fuel only |
+  | 24–29 | ring 2, on-axis | ~280 m | same as ring 1 | jumping a one-cell firebreak only |
+
+  An earlier version used all 12 ring-2 cells and described them as "18 directions about every
+  20°". Six of those repeat the ring-1 directions, so there were 12 distinct directions 30° apart,
+  and the repeated ones let fire skip the cell in between at the source cell's rate. They are now
+  kept only for firebreak jumps.
+- **Cells a move passes between** (`via`): for an off-axis ring-2 move, the two ring-1 cells it
+  passes between; for ring-3 and on-axis ring-2 moves, the cells on the H3 line from the centre
+  (`h3.grid_path_cells`). On a hexagonal grid, two connected chains of cells that cross must share
+  a cell, so a move can never slip through a firebreak drawn as a connected chain.
 - **Inputs**: each hexagon takes the fuel, slope, aspect and fuel-age values of the 100 m cell under
   its centre. Population is WorldPop per 100 m cell scaled by the hexagon's area.
 - **Physics** is the same as on squares, with the same weather and calibration factor.
-- **Natural fuel gaps**: a ring-2 move is blocked if every cell it passes between is non-burnable.
+- **Natural fuel gaps**: an off-axis ring-2 move is blocked if both cells it passes between are
+  non-burnable.
+- **Long moves (ring 3)** carry the source cell's spread rate for ~370 m, so they are allowed only
+  where the two cells between and the destination have the same fuel model as the source, and they
+  never cross a firebreak. Without this rule, fast fuel "tunnels" through slower fuel: on the test
+  scenario below the hexagon grid burned 1.46× the square grid's area, against 1.03× with it.
+- **Hexagons against squares** (24-hour runs at 20.15°E 39.9°N, 38 °C, 12% humidity, no diurnal
+  cycle, calibration 1.0, spotting off; measured): no wind 1,025 ha on hexagons against 999 ha on
+  squares (1.03); 15 km/h wind 4,510 ha against 4,114 ha (1.10). The previous 18-neighbour mesh gave
+  1.16 and 1.12. Small fires differ more, because a 1.5 ha hexagon is a coarse unit: a 6-hour
+  no-wind run gave 20 ha against 12 ha.
 
 docs/SIMULATION.md reports, as an example, 236 ha on hexagons and 276 ha on squares for the same
 12-hour run. The test `test_hex_engine_matches_square_scale_and_firebreak_holds` requires the hex and
@@ -276,10 +359,14 @@ From `tests/test_phases_2_7.py`:
 | `test_flame_length_chaparral` | Model 4 flame length between 5 and 7.5 m (BehavePlus about 19 ft) |
 | `test_engine_head_extent_matches_rothermel` | On flat uniform grass, the head fire's extent after 60 minutes matches head ROS × 60 within one cell |
 | `test_engine_symmetry_and_slope` | With no wind and no slope, arrival is symmetric in four directions; on a slope, fire is faster uphill |
-| `test_hex_engine_matches_square_scale_and_firebreak_holds` | Hex mesh has 18 neighbours; hex and square burned areas within a factor of two; a closed ring of 60 m breaks holds a low-intensity fire |
+| `test_hex_engine_matches_square_scale_and_firebreak_holds` | Hex mesh has 30 neighbour columns (24 spread directions + 6 firebreak jumps); hex and square burned areas within a factor of two; a closed ring of 60 m breaks holds a low-intensity fire |
+| `test_hex_directions_are_even_and_match_h3` | 24 distinct directions with no gap over 21°; neighbour columns match H3's own rings; each ring-3 move's two cells between form a connected H3 path |
 
 docs/SIMULATION.md quotes, for model 4, 75.6 ch/h simulated against about 76 reference, and a flame
 length of 6.0 m.
+
+Also: `test_acceleration_follows_fbp_equations` and
+`test_engine_acceleration_delays_the_head_by_one_over_a` (section 6, Acceleration).
 
 ## 12. Not modelled
 
@@ -299,3 +386,17 @@ within the window. On squares, firebreaks are drawn at 100 m resolution.
 7. Spread rate between cells uses the source cell only.
 8. One calibration factor (0.5), fitted on squares with spotting off, is also used on hexagons and
    with spotting on.
+9. Point-ignition build-up uses the FBP open-fuel constant a = 0.115/min for every fuel; backburns
+   start at equilibrium; the calibration was fitted without the build-up.
+
+## References for this chapter (acceleration)
+
+- McAlpine, R.S. and Wakimoto, R.H. (1991). The acceleration of fire from point source to
+  equilibrium spread. *Forest Science* 37(5): 1314–1337.
+- Forestry Canada Fire Danger Group (1992). *Development and structure of the Canadian Forest Fire
+  Behavior Prediction System*. Information Report ST-X-3. Equations 70–72.
+- Wotton, B.M., Alexander, M.E. and Taylor, S.W. (2009). *Updates and revisions to the 1992 Canadian
+  Forest Fire Behavior Prediction System*. Information Report GLC-X-10.
+- Anderson, H.E. (1969). *Heat transfer and fire spread*. USDA Forest Service Research Paper INT-69.
+- Reference implementation checked: the `cffdrs` R package, `rate_of_spread_at_time.r` and
+  `distance_at_time.r` (eqs 70–72).

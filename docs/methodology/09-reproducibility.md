@@ -40,8 +40,9 @@ Code: `scripts/dev.sh`, `pyproject.toml`, `pipeline/config.py`, `tests/test_phas
 | 14 | `python -m validation.replay` | `data/processed/validation/replays.json` | Replays fires ≥ 300 ha and fits the calibration (options `--min-ha`, `--limit`) | `validation/replays.json`, `validation/calibration.json`, hourly cache in `data/raw/weather/hourly/` |
 
 All paths under `data/processed/` unless shown. Then `dev.sh` installs the frontend packages if
-needed and starts the API (`uvicorn backend.app.main:app --port 8000`) and the web app
-(`npx vite --port 5173`).
+needed and starts the API (`uvicorn backend.app.main:app --port 8000`). It then builds the web app
+and serves the optimised build (`npx vite build`, then `npx vite preview --port 5173`), or with
+`./scripts/dev.sh --dev` runs the development server with hot reload (`npx vite --port 5173`).
 
 By hand, use the virtual environment's interpreter from the project root, for example
 `.venv/bin/python -m pipeline.grid`, in the order above. Steps 1 and 2 share the same skip test, so
@@ -125,7 +126,7 @@ it is missing.
 | `test_model_table_has_no_outcome_leakage` | No EFFIS burned-area land cover, area or year among model inputs; the earliest fire has no burn history |
 | `test_model_beats_baselines_out_of_sample` | CatBoost beats no-skill AP and AUC 0.5 under spatial and temporal validation; one per-fire record per modelled fire |
 | `test_web_reprojection_keeps_zero_values` | Regression test: reprojection for the browser does not turn zeros into ones |
-| `test_hex_engine_matches_square_scale_and_firebreak_holds` | Hex mesh has 18 neighbours; hex and square areas within a factor of two; a ring of breaks holds |
+| `test_hex_engine_matches_square_scale_and_firebreak_holds` | Hex mesh has 30 neighbour columns (24 spread directions); hex and square areas within a factor of two; a ring of breaks holds |
 
 What the tests do **not** check: the published metric values themselves (only that CatBoost beats
 the baselines), the validation results, the risk layer values, or the correctness of downloaded data

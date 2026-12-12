@@ -1,4 +1,5 @@
-import type { HexGrid, SimGrid } from './types'
+import { cellToLatLng } from 'h3-js'
+import type { HexGrid, LonLat, SimGrid } from './types'
 
 /** Decoded simulation grid (Web Mercator, row 0 = north). */
 export interface DecodedGrid {
@@ -40,6 +41,7 @@ export const INTENSITY_CLASSES = [
 ] as const
 
 export const FLAMING_MIN = 45 // a cell is drawn as actively burning for this long after the front arrives
+export const IGNITING_MIN = 5 // a newly reached cell brightens over this long, so slow playback shows the front creeping in
 
 /** Burned cells by arrival time, in quarters of the run (Ignis arrival ramp). */
 export const ARRIVAL_COLORS = [[126, 58, 31, 230], [166, 74, 34, 230], [210, 96, 42, 230], [240, 122, 58, 230]] as const
@@ -90,7 +92,7 @@ export function cellColor(arrival: number, intensity: number, kind: number, barr
   if (arrival >= 0 && arrival <= t) {
     if (t - arrival < FLAMING_MIN) {
       const c = INTENSITY_CLASSES.find((k) => intensity < k.max)!.color
-      return [c[0], c[1], c[2], 255]
+      return [c[0], c[1], c[2], Math.round(110 + 145 * Math.min(1, (t - arrival) / IGNITING_MIN))]
     }
     return (kind & 3) === 2 ? SIM_COLORS.backburn : burnedColor(arrival, horizon)
   }
@@ -114,4 +116,37 @@ export function hexRows(g: HexGrid, baseline?: HexGrid | null): HexRow[] {
     })
   }
   return rows
+}
+
+const mercY = (lat: number) => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360))
+const latFromMercY = (y: number) => (360 / Math.PI) * Math.atan(Math.exp(y)) - 90
+
+/**
+ * Box around everything a run burned (and the ignitions), as [[west, south], [east, north]], for
+ * zooming the map to the fire. Never smaller than about `minKm` across, so a small fire is shown in
+ * its surroundings rather than filling the screen.
+ */
+export function fireExtent(grid: DecodedGrid | null, hexes: HexRow[] | null, ignitions: { lon: number; lat: number }[], minKm = 2): [LonLat, LonLat] | null {
+  let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity
+  const add = (lon: number, lat: number) => { w = Math.min(w, lon); e = Math.max(e, lon); s = Math.min(s, lat); n = Math.max(n, lat) }
+  ignitions.forEach((p) => add(p.lon, p.lat))
+  if (grid) {
+    const [gw, gs, ge, gn] = grid.bounds
+    const yn = mercY(gn), ys = mercY(gs)
+    for (let i = 0; i < grid.arrival.length; i++) {
+      if (grid.arrival[i] < 0) continue
+      const r = Math.floor(i / grid.width), c = i % grid.width
+      add(gw + ((c + 0.5) / grid.width) * (ge - gw), latFromMercY(yn - ((r + 0.5) / grid.height) * (yn - ys)))
+    }
+  }
+  hexes?.forEach((h) => {
+    if (h.arrival < 0 && h.base < 0) return
+    const [lat, lon] = cellToLatLng(h.id)
+    add(lon, lat)
+  })
+  if (!Number.isFinite(w)) return null
+  const half = minKm / 2
+  const cx = (w + e) / 2, cy = (s + n) / 2
+  const dLat = half / 111, dLon = half / (111 * Math.cos((cy * Math.PI) / 180))
+  return [[Math.min(w, cx - dLon), Math.min(s, cy - dLat)], [Math.max(e, cx + dLon), Math.max(n, cy + dLat)]]
 }

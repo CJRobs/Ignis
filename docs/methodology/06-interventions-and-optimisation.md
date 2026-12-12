@@ -38,7 +38,8 @@ fall in becomes a barrier.
    distance.
 
 **Crossing rules on hexagons** (`engine._spread_graph`): fire can never land in a break cell; a
-ring-2 move can pass over a one-cell break if the directional flame length exceeds the width. A hex
+ring-2 move can pass over a one-cell break if the directional flame length exceeds the width (the
+six on-axis ring-2 moves exist only for this). Ring-3 moves never cross a break. A hex
 break two or more cells thick cannot be crossed except by spotting.
 
 **Spotting** can land beyond a break (but not on it), which is how embers breach breaks.

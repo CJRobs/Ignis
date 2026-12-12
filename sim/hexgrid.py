@@ -6,11 +6,14 @@ away). Cells also have a stable global ID, which makes results easy to join with
 
 Resolution 10 is used: average cell area 1.5 ha, edge about 66 m (a 100 m square is 1 ha).
 Each cell takes the landscape value (fuel, slope, aspect, fuel age) of the 100 m grid cell under
-its centre, so the hex run inherits the same inputs and assumptions. Spread uses ring-1 (6) and
-ring-2 (12) neighbours: 18 directions, about every 20 degrees.
+its centre, so the hex run inherits the same inputs and assumptions. Spread uses 24 directions:
+the 6 adjacent cells, the 6 off-axis ring-2 cells and the 12 off-axis ring-3 cells, never more than
+19.1 degrees apart (the square grid's 16-cell stencil leaves gaps up to 26.6 degrees). Cell centres
+are about 140 m apart at resolution 10.
 
 Firebreaks on hexagons: a cell touched by the line becomes a break. Fire can jump a break one cell
-thick when flames are longer than its cleared width (the square grid allows thicker jumps).
+thick when flames are longer than its cleared width, using the straight two-cell moves kept for that
+purpose only (the square grid allows thicker jumps). Ring-3 moves never cross a break.
 """
 from __future__ import annotations
 
@@ -26,6 +29,49 @@ from sim.engine import KIND_BACKBURN, KIND_MAIN, _spread_graph
 from sim.fuels import fuel_table
 
 RES = 10
+
+
+# Move classes in the neighbour table (columns of nbr / via), see _move_templates.
+K_LONG = 12  # columns 12-23: ring-3 moves (no firebreak crossing; any non-burnable cell between blocks)
+K_JUMP = 24  # columns 24-29: straight ring-2 moves, used only to jump a firebreak one cell thick
+
+
+def _move_templates(anchor: str):
+    """Neighbour offsets in H3 local IJ coordinates, and the cells each move passes between.
+
+    Columns:
+      0-5    ring 1: the six adjacent cells (60 degrees apart)
+      6-11   ring 2, off-axis: the cells between two ring-1 directions (30 degrees from them)
+      12-23  ring 3, off-axis: 19.1 and 40.9 degrees from the ring-1 directions
+      24-29  ring 2, on-axis: same directions as ring 1, two cells away (firebreak jumps only)
+    Together the first 24 give spread directions no more than 19.1 degrees apart (every 15 degrees on
+    average). On-axis ring-2 and ring-3 cells are left out of normal spread: they repeat ring-1
+    directions and would let fire skip the cell in between at the source cell's rate.
+    """
+    ai, aj = h3.cell_to_local_ij(anchor, anchor)
+
+    def off(c):
+        i, j = h3.cell_to_local_ij(anchor, c)
+        return i - ai, j - aj
+
+    unit = [off(c) for c in h3.grid_ring(anchor, 1)]
+    on_axis = lambda o, k: any(o == (k * u[0], k * u[1]) for u in unit)  # noqa: E731
+    r2 = [c for c in h3.grid_ring(anchor, 2)]
+    r2_off = [c for c in r2 if not on_axis(off(c), 2)]
+    r2_on = [c for c in r2 if on_axis(off(c), 2)]
+    r3_off = [c for c in h3.grid_ring(anchor, 3) if not on_axis(off(c), 3)]
+    ring1 = set(h3.grid_ring(anchor, 1))
+    offsets, vias = [], []
+    for c in h3.grid_ring(anchor, 1):
+        offsets.append(off(c)); vias.append([])
+    for c in r2_off:  # passes between the two ring-1 cells it touches
+        offsets.append(off(c)); vias.append([off(m) for m in ring1.intersection(h3.grid_ring(c, 1))])
+    for c in r3_off:  # the two cells on the hex line from the centre
+        offsets.append(off(c)); vias.append([off(m) for m in h3.grid_path_cells(anchor, c)[1:-1]])
+    for c in r2_on:  # jumps the ring-1 cell in the middle
+        offsets.append(off(c)); vias.append([off(m) for m in h3.grid_path_cells(anchor, c)[1:-1]])
+    assert len(offsets) == 30 and all(len(v) <= 2 for v in vias)
+    return np.array(offsets), vias
 
 
 @functools.lru_cache(maxsize=4)
@@ -49,24 +95,32 @@ def mesh(row0: int, col0: int, height: int, width: int):
     cx, cy = sc.TO_METRIC.transform(lon, lat)
     cx, cy = np.asarray(cx), np.asarray(cy)
 
-    K = 18
-    nbr = np.full((N, K), -1, dtype=np.int64)
+    # Neighbour tables from H3 local IJ coordinates: every cell's position on one planar lattice,
+    # so a neighbour is a fixed offset away and the whole table is a few array lookups.
+    anchor = cells[N // 2]
+    offsets, vias = _move_templates(anchor)
+    K = len(offsets)
+    ij = np.array([h3.cell_to_local_ij(anchor, c) for c in cells], dtype=np.int64)
+    pad = 4
+    lo = ij.min(axis=0) - pad
+    table = np.full(tuple(ij.max(axis=0) - lo + pad + 1), -1, dtype=np.int64)
+    table[ij[:, 0] - lo[0], ij[:, 1] - lo[1]] = np.arange(N)
+
+    def at(o):
+        return table[ij[:, 0] + o[0] - lo[0], ij[:, 1] + o[1] - lo[1]]
+
+    nbr = np.stack([at(o) for o in offsets], axis=1)
     via = np.full((N, K, 2), -1, dtype=np.int64)
-    is_edge = np.zeros(N, dtype=np.bool_)
-    for i, c in enumerate(cells):
-        r1 = [index.get(n, -1) for n in h3.grid_ring(c, 1)]
-        r2 = h3.grid_ring(c, 2)
-        if -1 in r1:
-            is_edge[i] = True
-        nbr[i, :6] = r1
-        ring1 = set(h3.grid_ring(c, 1))
-        for k, n in enumerate(r2):
-            j = index.get(n, -1)
-            nbr[i, 6 + k] = j
-            if j < 0:
-                continue
-            between = [index.get(m, -1) for m in ring1.intersection(h3.grid_ring(n, 1))][:2]
-            via[i, 6 + k, : len(between)] = between
+    for k, vs in enumerate(vias):
+        for v, o in enumerate(vs):
+            via[:, k, v] = at(o)
+    via[nbr < 0] = -1
+    is_edge = (nbr[:, :6] < 0).any(axis=1)
+    # Check the lattice against H3 itself (it would differ near a pentagon or an icosahedron edge).
+    for i in range(0, N, max(1, N // 500)):
+        if {cells[j] for j in nbr[i, :6] if j >= 0} != {n for n in h3.grid_ring(cells[i], 1) if n in index}:
+            raise RuntimeError("H3 local IJ lattice is not regular over this window")
+
     valid = nbr >= 0
     jj = np.where(valid, nbr, 0)
     dx, dy = cx[jj] - cx[:, None], cy[jj] - cy[:, None]
@@ -77,7 +131,7 @@ def mesh(row0: int, col0: int, height: int, width: int):
     rows, cols = np.mgrid[0:height, 0:width]
     gx, gy = wt * (cols + 0.5, rows + 0.5)
     glon, glat = sc.TO_WGS84.transform(gx.ravel(), gy.ravel())
-    lookup = np.array([index.get(h3.latlng_to_cell(la, lo, RES), -1) for la, lo in zip(glat, glon)],
+    lookup = np.array([index.get(h3.latlng_to_cell(la, lo_, RES), -1) for la, lo_ in zip(glat, glon)],
                       dtype=np.int64).reshape(height, width)
     # Landscape window cell under each hex centre.
     inv = ~wt
@@ -163,6 +217,7 @@ def run(scn: dict):
         float(hours * 60), float(scn.get("ros_adj", 1.0)), bool(scn.get("spotting", True)),
         float(scn.get("spot_rate", 0.02)), int(scn.get("seed", 1)),
         m["cx"], m["cy"], m["lookup"], m["lx0"], m["ly0"], m["lres"], m["is_edge"],
+        sc.accel_constant(scn), K_LONG, K_JUMP,
     )
     arrival, intensity, flame, ros, kind, spot, n_spots, edge = out
     res = {"arrival": arrival.astype(np.float32), "intensity": intensity, "flame": flame, "ros": ros,

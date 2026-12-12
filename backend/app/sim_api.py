@@ -58,6 +58,7 @@ class Scenario(BaseModel):
     fuel_mapping: str = "default"
     ros_adj: float | None = None
     grid: str = "hex"  # "hex" (Uber H3, resolution 10) or "square" (100 m)
+    acceleration: bool = True  # point-source build-up to equilibrium spread (McAlpine & Wakimoto 1991; FBP ST-X-3)
 
 
 def _payload(res: dict, inp: dict, summary: dict, *, with_grids: bool = True) -> dict:
@@ -99,6 +100,7 @@ def sim_defaults() -> dict:
             "No suppression: aircraft, crews and engines are not represented, so spread is unchecked.",
             "Fuel is assigned from 2021 satellite land cover (no fuel map exists for Albania). WorldCover labels much maquis as grass or trees.",
             "Wind is uniform over the domain. Dead fuel moisture is estimated from temperature and humidity.",
+            "A fire lit from a point builds up to its full spread rate over about 20 minutes (McAlpine and Wakimoto 1991; Canadian FBP System ST-X-3, eq. 70-72, a = 0.115/min). Backburns, as line ignitions, start at full rate. The calibration was fitted without this build-up.",
             "Spotting is a stochastic heuristic (seeded); different seeds give different outcomes.",
             "Firebreaks are drawn at grid resolution (100 m squares or ~66 m-edge H3 hexagons); whether fire crosses uses the true cleared width.",
             "Hexagon runs use Uber H3 resolution 10 (~1.5 ha cells); each takes the landscape value under its centre. Calibration and validation were done on the square grid.",

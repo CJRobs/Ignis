@@ -154,6 +154,7 @@ export interface ScenarioSpec {
   centre_lonlat?: LonLat
   exclude_fire_ids?: string[]
   grid?: 'hex' | 'square'
+  acceleration?: boolean // point-source build-up to full spread rate (McAlpine & Wakimoto 1991)
 }
 
 export interface SimSeries {

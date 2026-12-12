@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import type { BackburnTiming, Intervention, SimResponse } from '../lib/types'
 import { fmtClock } from '../lib/simRender'
 import { INK, SERIES, fmt, fmtHa } from '../lib/style'
@@ -19,7 +20,8 @@ const at = (series: number[], tMin: number[], t: number) => {
   return series[Math.min(series.length - 1, Math.max(0, Math.floor(t / step)))] ?? 0
 }
 
-export function SimAnalytics({ result, t, start, stale, assumptions, timing, interventions }: Props) {
+/** Memoised: Plotly redraws on every render, so this must only render when its inputs change. */
+export const SimAnalytics = memo(function SimAnalytics({ result, t, start, stale, assumptions, timing, interventions }: Props) {
   if (!result) {
     return (
       <aside className="panel right">
@@ -140,4 +142,4 @@ export function SimAnalytics({ result, t, start, stale, assumptions, timing, int
       </details>
     </aside>
   )
-}
+})

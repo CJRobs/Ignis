@@ -20,6 +20,7 @@ frontend and starts both servers. A full first build takes about an hour, mostly
 free weather API is rate-limited.
 
 Requirements: [uv](https://docs.astral.sh/uv/) and Node 20 or later. No accounts or API keys.
+Step-by-step instructions, playback controls and troubleshooting: [LAUNCH.md](LAUNCH.md).
 
 ## The four modes
 
@@ -27,7 +28,7 @@ Requirements: [uv](https://docs.astral.sh/uv/) and Node 20 or later. No accounts
 |---|---|---|
 | **History** | 2,488 EFFIS fires 2016–2026: filters, perimeters, analytics, monthly timeline. Landscape layers (fuel, terrain, population, burn history, risk). Click a fire for its weather, burn severity and model prediction. | observed / derived |
 | **Drivers (ML)** | Which conditions are associated with fires reaching 100 ha. CatBoost against baselines under spatial, temporal and random validation; SHAP importance and dependence; national risk layer. | estimated |
-| **Simulator** | Click to ignite, set weather by hand or load real ERA5 weather, draw firebreaks, prescribed burns and backburns, and watch the fire spread on the timeline. Every run is compared with the same fire without interventions. Includes firebreak placement and backburn timing searches. | simulated |
+| **Simulator** | Click to ignite, set weather by hand or load real ERA5 weather, draw firebreaks, prescribed burns and backburns, and watch the fire spread from ignition with play, pause, rewind and fast forward (1× to 1200× real time, starting at 10×). Every run is compared with the same fire without interventions. Includes firebreak placement and backburn timing searches. | simulated |
 | **Validation** | Large historical fires replayed with their own weather and compared with the mapped perimeter (IoU, area ratio), against circle and wind-ellipse reference models; the calibration curve. | simulated vs observed |
 
 ## Layout

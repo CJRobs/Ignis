@@ -15,6 +15,7 @@ A scenario is a plain dict (JSON from the API, or Python in batch runs):
           {"type": "backburn", "line": [[lon, lat], ...], "start_min": 60, "control_width_m": 8},
       ],
       "spotting": true, "seed": 1, "domain_km": 40, "fuel_mapping": "default", "ros_adj": 1.0,
+      "acceleration": true,                 # point-source build-up (McAlpine & Wakimoto 1991)
     }
 """
 from __future__ import annotations
@@ -36,7 +37,7 @@ from shapely.geometry import LineString, Point, Polygon, mapping
 from shapely.ops import transform as shp_transform
 
 from pipeline.config import CRS_METRIC, GRID_DIR, PROCESSED
-from sim.engine import KIND_BACKBURN, KIND_MAIN, spread
+from sim.engine import ACCEL_POINT, KIND_BACKBURN, KIND_MAIN, spread
 from sim.fuels import LANDCOVER_TO_FUEL, LANDCOVER_TO_FUEL_ALT, fuel_from_landcover, fuel_table
 from sim.rothermel import dead_fuel_moisture
 
@@ -331,8 +332,13 @@ def run(scn: dict) -> tuple[dict, dict, dict]:
                  load_mult=inp["load"], depth_mult=inp["load"], barrier_w=inp["barrier"], t_max=hours * 60,
                  ros_adj=float(scn.get("ros_adj", 1.0)), cell=inp["win"].transform.a,
                  spotting=bool(scn.get("spotting", True)), spot_rate=float(scn.get("spot_rate", 0.02)),
-                 seed=int(scn.get("seed", 1)))
+                 seed=int(scn.get("seed", 1)), accel=accel_constant(scn))
     return res, inp, summarise(res, inp, hours)
+
+
+def accel_constant(scn: dict) -> float:
+    """Acceleration constant for a scenario: ST-X-3 point-source value, or 0 (equilibrium from the start)."""
+    return ACCEL_POINT if scn.get("acceleration", True) else 0.0
 
 
 def geojson_lonlat(geom_metric):

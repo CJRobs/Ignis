@@ -8,7 +8,7 @@ import pytest
 
 from pipeline.config import GRID_DIR, PROCESSED
 from pipeline.fwi import fwi_series
-from sim.engine import KIND_BACKBURN, spread
+from sim.engine import ACCEL_POINT, KIND_BACKBURN, accel_arrival, accel_frac, spread
 from sim.fuels import fuel_table
 from sim.rothermel import byram_kw_m, flame_length_m, head_fire, rothermel
 from sim.scenario import RESIDUAL_PRESCRIBED, regrowth
@@ -119,6 +119,35 @@ def test_backburn_consumes_fuel_ahead_of_the_fire():
     assert main_east < 130  # main fire stopped by the burned-out strip
 
 
+def test_acceleration_follows_fbp_equations():
+    # ST-X-3 eq 70: 90% of equilibrium rate after ln(10)/0.115 = 20.0 min
+    assert accel_frac(math.log(10) / ACCEL_POINT, ACCEL_POINT) == pytest.approx(0.9)
+    assert accel_frac(0.0, ACCEL_POINT) == 0.0 and accel_frac(5.0, 0.0) == 1.0
+    # eq 71: head distance after t min is R_eq * (t + (exp(-a t) - 1) / a); invert it for one move from ignition
+    a, t = ACCEL_POINT, 30.0
+    d_over_r = t + (math.exp(-a * t) - 1) / a
+    assert accel_arrival(0.0, 0.0, d_over_r, a) == pytest.approx(t, abs=1e-5)
+    # chained moves give the same arrival as one long move (consistent time integration)
+    mid = accel_arrival(0.0, 0.0, d_over_r / 2, a)
+    assert accel_arrival(mid, 0.0, d_over_r / 2, a) == pytest.approx(t, abs=1e-5)
+    # long after ignition there is no delay; with acceleration off there never is
+    assert accel_arrival(500.0, 0.0, 3.0, a) == pytest.approx(503.0)
+    assert accel_arrival(2.0, 0.0, 3.0, 0.0) == pytest.approx(5.0)
+
+
+def test_engine_acceleration_delays_the_head_by_one_over_a():
+    fuel, z, _ = _flat(401)
+    eq = spread(fuel, z, z, FT, [(200, 200, 0, 1)], _weather(), t_max=180, spotting=False)
+    ac = spread(fuel, z, z, FT, [(200, 200, 0, 1)], _weather(), t_max=180, spotting=False, accel=ACCEL_POINT)
+    reach = np.where(np.isfinite(ac["arrival"][200, 200:]))[0].max()
+    cell = (200, 200 + int(reach * 0.8))  # far downwind, long after the build-up
+    assert ac["arrival"][cell] > 60
+    lag = ac["arrival"][cell] - eq["arrival"][cell]
+    assert lag == pytest.approx(1 / ACCEL_POINT, abs=0.5)  # eq 71 tends to R_eq * (t - 1/a)
+    assert ac["intensity"][200, 201] < eq["intensity"][200, 201]  # weaker front in the first minutes
+    assert np.isfinite(ac["arrival"]).sum() < np.isfinite(eq["arrival"]).sum()
+
+
 def test_spotting_is_seeded():
     fuel, z, _ = _flat(201, fm=4)
     a = spread(fuel, z, z, FT, [(100, 50, 0, 1)], _weather(wind=40, m1=0.03), t_max=240, spotting=True, seed=3)
@@ -202,7 +231,7 @@ def test_hex_engine_matches_square_scale_and_firebreak_holds():
            "weather": {"temp_c": 35, "rh_pct": 20, "wind_kmh": 30, "wind_from_deg": 0}}
     _, _, sq = sc.run(scn)
     _, hx, h = hexgrid.run(scn)
-    assert hx["m"]["nbr"].shape[1] == 18
+    assert hx["m"]["nbr"].shape[1] == 30  # 24 spread directions + 6 firebreak-jump moves
     a, b = sq["totals"]["burned_ha"], h["totals"]["burned_ha"]
     assert a > 0 and 0.5 < b / a < 2.0  # same physics, different mesh: same order of magnitude
     # A closed square of wide firebreaks around the ignition keeps a low-intensity fire inside.
@@ -210,6 +239,29 @@ def test_hex_engine_matches_square_scale_and_firebreak_holds():
     ring = [[20.15 - d, 39.9 - d], [20.15 + d, 39.9 - d], [20.15 + d, 39.9 + d], [20.15 - d, 39.9 + d], [20.15 - d, 39.9 - d]]
     _, _, boxed = hexgrid.run({**scn, "interventions": [{"type": "firebreak", "line": ring, "width_m": 60}]})
     assert boxed["totals"]["burned_ha"] < b and boxed["totals"]["burned_ha"] < 2 * 2 * 1.2 * 100  # inside ~2x2 km
+
+
+@needs_grid
+def test_hex_directions_are_even_and_match_h3():
+    import h3
+
+    from sim import hexgrid
+    from sim import scenario as sc
+
+    win = sc.make_window(sc.TO_METRIC.transform(20.15, 39.9), 20)
+    m = hexgrid.mesh(win.row0, win.col0, win.height, win.width)
+    i = int(np.nonzero(~m["is_edge"] & (m["nbr"] >= 0).all(axis=1))[0][len(m["cells"]) // 4])
+    bearings = np.sort(np.degrees(m["az"][i, :hexgrid.K_JUMP]) % 360)
+    gaps = np.diff(np.append(bearings, bearings[0] + 360))
+    assert len(set(np.round(bearings))) == 24 and gaps.max() < 21  # no repeated directions, no wide gaps
+    c = m["cells"][i]
+    assert {m["cells"][j] for j in m["nbr"][i, :6]} == set(h3.grid_ring(c, 1))
+    assert {m["cells"][j] for j in m["nbr"][i, 6:12]} | {m["cells"][j] for j in m["nbr"][i, 24:]} == set(h3.grid_ring(c, 2))
+    assert {m["cells"][j] for j in m["nbr"][i, 12:24]} <= set(h3.grid_ring(c, 3))
+    for k in range(12, 24):  # a ring-3 move passes through two cells that link it to the centre
+        a, b = m["via"][i, k]
+        path = [c, m["cells"][a], m["cells"][b], m["cells"][m["nbr"][i, k]]]
+        assert all(h3.grid_distance(p, q) == 1 for p, q in zip(path, path[1:]))
 
 
 @pytest.mark.skipif(not (PROCESSED / "model_table.csv").exists(), reason="model table not built")
