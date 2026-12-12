@@ -1,0 +1,5 @@
+# Packaged Ignis data for fresh copies of the repo (see LAUNCH.md, "Packaged data").
+# Make a package with ./scripts/data.sh pack, upload it, then put two lines below these comments:
+#   the direct download URL of the .tar.gz
+#   its SHA-256 (printed by pack, and in the .sha256 file next to it)
+# While no URL is given, ./scripts/dev.sh builds the data from the original sources.

@@ -14,6 +14,13 @@ if [ ! -d .venv ]; then
   uv pip install --python .venv -r pyproject.toml
 fi
 
+# A fresh copy: use the packaged data named in scripts/data-source.txt, if any, instead of an hours-long
+# build (./scripts/data.sh pack makes a package). Steps below then find their outputs and are skipped.
+if [ ! -e data/processed/fires.geojson ] && grep -v '^[[:space:]]*#' scripts/data-source.txt 2>/dev/null | grep -q .; then
+  echo "Fetching packaged data (scripts/data-source.txt)…"
+  ./scripts/data.sh fetch || echo "Could not fetch the package; building the data instead."
+fi
+
 # Each step runs only if its output is missing. Downloads are cached in data/raw/.
 step() { local out=$1; shift; if [ ! -e "$out" ]; then echo "→ $*"; .venv/bin/python -m "$@"; fi; }
 step data/processed/fires.geojson         pipeline.acquire

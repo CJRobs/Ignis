@@ -39,7 +39,11 @@ Code: `scripts/dev.sh`, `pyproject.toml`, `pipeline/config.py`, `tests/test_phas
 | 13 | `python -m ml.occurrence` | `data/processed/occurrence/results.json` | Fire-likelihood model: validation, final model, SHAP, per-hexagon predictions | `occurrence/results.json`, `occurrence/occurrence.cbm`, `occurrence/predictions.npz`, `occurrence/explain.npz` |
 | 14 | `python -m validation.replay` | `data/processed/validation/replays.json` | Replays fires ≥ 300 ha and fits the calibration (options `--min-ha`, `--limit`) | `validation/replays.json`, `validation/calibration.json`, hourly cache in `data/raw/weather/hourly/` |
 
-All paths under `data/processed/` unless shown. Then `dev.sh` installs the frontend packages if
+All paths under `data/processed/` unless shown. On a fresh copy, if `scripts/data-source.txt` names a
+package, `dev.sh` first downloads it with `scripts/data.sh fetch`, checks its SHA-256 and unpacks it,
+so every step above finds its output and is skipped. `scripts/data.sh pack` makes such a package from
+a finished build, with `data/MANIFEST.json` recording the build time, git commit and each file's
+SHA-256. Then `dev.sh` installs the frontend packages if
 needed and starts the API (`uvicorn backend.app.main:app --port 8000`). It then builds the web app
 and serves the optimised build (`npx vite build`, then `npx vite preview --port 5173`), or with
 `./scripts/dev.sh --dev` runs the development server with hot reload (`npx vite --port 5173`).

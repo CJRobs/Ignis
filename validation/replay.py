@@ -37,7 +37,7 @@ from shapely.geometry import Point
 
 from pipeline.config import CRS_METRIC, PROCESSED
 from sim import scenario as sc
-from sim.engine import spread
+from sim.engine import ACCEL_POINT, spread
 from sim.era5 import era5_hourly
 from sim.fuels import fuel_table
 
@@ -128,7 +128,7 @@ def replay(fire, hours_cap: int = 72) -> dict | None:
         for k in ROS_GRID:
             res = spread(fuel, inp["tan_slope"], inp["upslope"], fuel_table(), inp["ignitions"], inp["weather"],
                          load_mult=inp["load"], depth_mult=inp["load"], barrier_w=inp["barrier"], t_max=hours * 60,
-                         ros_adj=k, spotting=False)
+                         ros_adj=k, spotting=False, accel=ACCEL_POINT)  # as the Simulator runs by default
             sim = np.isfinite(res["arrival"])
             out["runs"][f"{mapping}:{k}"] = {
                 "area_ratio": round(float(sim.sum() / max(obs.sum(), 1)), 3),
@@ -215,7 +215,8 @@ def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "replays.json").write_text(json.dumps({**summary, "fires": out}))
     (OUT / "calibration.json").write_text(json.dumps({"ros_adj": summary["calibration"]["ros_adj"],
-                                                      "source": "validation/replay.py", **summary["calibration"]}, indent=2))
+                                                      "source": "validation/replay.py", "acceleration": ACCEL_POINT,
+                                                      **summary["calibration"]}, indent=2))
     print(json.dumps(summary, indent=2))
 
 

@@ -20,7 +20,9 @@ frontend and starts both servers. A full first build takes about an hour, mostly
 free weather API is rate-limited.
 
 Requirements: [uv](https://docs.astral.sh/uv/) and Node 20 or later. No accounts or API keys.
-Step-by-step instructions, playback controls and troubleshooting: [LAUNCH.md](LAUNCH.md).
+Step-by-step instructions, playback controls and troubleshooting: [LAUNCH.md](LAUNCH.md). To skip
+the build on a new machine, `./scripts/data.sh pack` packages a finished build and `dev.sh` fetches
+it on a fresh copy (LAUNCH.md, "Packaged data").
 
 ## The four modes
 

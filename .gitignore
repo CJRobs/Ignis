@@ -10,3 +10,5 @@ frontend/public/vendor/
 catboost_info/
 .pytest_cache/
 cinis-design-pack.zip
+dist/
+data/MANIFEST.json

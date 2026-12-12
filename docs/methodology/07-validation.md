@@ -69,25 +69,27 @@ terrain and fuel are adding nothing to shape with the current inputs.
 ## Calibration
 
 A single factor `ros_adj` is chosen on the 2016-2022 fires: the value whose median fixed-duration area
-ratio is closest to 1 on a log scale. From `calibration.json` (n = 82, default fuel mapping):
+ratio is closest to 1 on a log scale. The fixed-duration runs use the point-ignition build-up the
+Simulator uses (`accel` = 0.115/min, chapter 05 section 6; recorded in `calibration.json` as
+`acceleration`). From `calibration.json` (n = 82, default fuel mapping; rebuilt 2026-12-12):
 
 | ros_adj | 0.15 | 0.25 | 0.35 | **0.5** | 0.7 | 1.0 |
 |---|---|---|---|---|---|---|
-| Median area ratio | 0.163 | 0.416 | 0.689 | **1.247** | 2.061 | 4.645 |
-| Median \|log₁₀ ratio\| | 0.789 | 0.413 | 0.337 | **0.414** | 0.520 | 0.685 |
-| Median IoU | 0.087 | 0.178 | 0.236 | **0.235** | 0.232 | 0.167 |
-| Share of fires with IoU > 0.3 | 0.098 | 0.244 | 0.317 | **0.378** | 0.293 | 0.232 |
+| Median area ratio | 0.158 | 0.417 | 0.667 | **1.264** | 2.067 | 4.429 |
+| Median \|log₁₀ ratio\| | 0.803 | 0.403 | 0.328 | **0.404** | 0.512 | 0.682 |
+| Median IoU | 0.090 | 0.181 | 0.239 | **0.233** | 0.234 | 0.164 |
+| Share of fires with IoU > 0.3 | 0.110 | 0.220 | 0.317 | **0.378** | 0.293 | 0.207 |
 
-The chosen factor is **0.5** (|log₁₀ 1.247| = 0.096 beats |log₁₀ 0.689| = 0.162). The Simulator
-uses it by default.
+The chosen factor is **0.5** (|log₁₀ 1.264| = 0.102 beats |log₁₀ 0.667| = 0.176). The Simulator
+uses it by default. Before the build-up was added the same rule also chose 0.5 (area ratio 1.247).
 
-Uncalibrated Rothermel spread (factor 1.0) burns about 4.6 times the mapped area at the EFFIS
+Uncalibrated Rothermel spread (factor 1.0) burns about 4.4 times the mapped area at the EFFIS
 duration. That is expected: real fires were fought, and the durations are lower bounds. The factor
 absorbs suppression, fuel-map error and everything else the model leaves out. It is a correction
 factor, not a physical constant.
 
-Note that 0.35 has a smaller typical error per fire (median |log₁₀ ratio| 0.337 against 0.414) and
-the same median IoU. The rule chosen targets an unbiased median area, not the smallest per-fire
+Note that 0.35 has a smaller typical error per fire (median |log₁₀ ratio| 0.328 against 0.404) and
+a similar median IoU. The rule chosen targets an unbiased median area, not the smallest per-fire
 error; the two criteria would pick different factors.
 
 ## Results
@@ -96,18 +98,20 @@ error; the two criteria would pick different factors.
 
 | Measure | Value |
 |---|---|
-| Median area ratio | 1.023 |
-| Median \|log₁₀ ratio\| | 0.322 (a typical error of a factor of 2.1) |
-| Median IoU | 0.226 |
+| Median area ratio | 1.020 |
+| Median \|log₁₀ ratio\| | 0.366 (a typical error of a factor of 2.3) |
+| Median IoU | 0.221 |
 | Share with IoU > 0.3 | 0.319 |
 
 The median area ratio near 1 on new years means the calibration transfers. The typical error for an
 individual fire remains about a factor of two either way.
 
-**Calibration period at the chosen factor** (n = 82): median ratio 1.247, median |log₁₀ ratio|
-0.414, median IoU 0.235, 37.8% above 0.3.
+**Calibration period at the chosen factor** (n = 82): median ratio 1.264, median |log₁₀ ratio|
+0.404, median IoU 0.233, 37.8% above 0.3.
 
 **Shape test** (matched area, `matched_area`): 169 of 173 fires; 4 never reached the observed size.
+This test runs at the equilibrium rate (speed does not matter when area is matched), so it is
+unchanged by the build-up.
 
 | Model, same estimated ignition | Median IoU |
 |---|---|
@@ -121,8 +125,8 @@ The simulator beats the circle in 86.4% of fires but beats the wind ellipse in o
 
 | Mapping | Median area ratio | Median \|log₁₀ ratio\| | Median IoU | IoU > 0.3 |
 |---|---|---|---|---|
-| Default (shrub as model 6) | 1.152 | 0.364 | 0.226 | 0.347 |
-| Alternative (shrub as model 4, chaparral) | 1.437 | 0.397 | 0.230 | 0.370 |
+| Default (shrub as model 6) | 1.156 | 0.381 | 0.227 | 0.347 |
+| Alternative (shrub as model 4, chaparral) | 1.395 | 0.415 | 0.234 | 0.347 |
 
 Switching shrubland to chaparral barely changes overlap and raises the area ratio. The data do not
 support switching; WorldCover labels too little shrubland for the choice to matter much.

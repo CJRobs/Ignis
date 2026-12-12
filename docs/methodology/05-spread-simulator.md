@@ -205,9 +205,11 @@ How the engine applies it (`accel_frac`, `accel_arrival` in `sim/engine.py`):
   spotting threshold all use R_eq · (1 − e^(−a·(t − t0))) at the moment the cell starts burning.
 - The same rate fraction applies to head, flank and back, as in the FBP System.
 - Scenario runs (`acceleration: true`, the default; Simulator: "Build-up from ignition") use it.
-  `engine.spread` defaults to `accel=0`, so the validation replays and the calibration factor
-  remain on the equilibrium rate. For multi-hour fires the difference is under nine minutes of head
-  travel, but the calibration should be refitted with acceleration on (07-validation.md).
+  `engine.spread` defaults to `accel=0` (equilibrium from the first minute), which the physics
+  tests rely on. The validation replays pass `accel=ACCEL_POINT`, so the calibration factor is
+  fitted with the same build-up the Simulator uses; `calibration.json` records the constant
+  (07-validation.md). The matched-area shape test in the replays stays at equilibrium, since speed
+  does not matter there.
 
 Tests: `test_acceleration_follows_fbp_equations` checks eq. 70 (90% at 20.0 minutes), recovers t
 from eq. 71 to 10⁻⁵ minutes, and checks that two half moves equal one whole move;
@@ -387,7 +389,7 @@ within the window. On squares, firebreaks are drawn at 100 m resolution.
 8. One calibration factor (0.5), fitted on squares with spotting off, is also used on hexagons and
    with spotting on.
 9. Point-ignition build-up uses the FBP open-fuel constant a = 0.115/min for every fuel; backburns
-   start at equilibrium; the calibration was fitted without the build-up.
+   start at equilibrium.
 
 ## References for this chapter (acceleration)
 

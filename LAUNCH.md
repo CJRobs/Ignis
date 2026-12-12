@@ -55,7 +55,44 @@ On a fresh clone, `data/` does not exist. The script builds it in this order:
 If a step fails (for example, a download times out), run `./scripts/dev.sh` again. Finished steps
 are skipped, and downloads are cached in `data/raw/`.
 
-Every later start takes a few seconds.
+Every later start takes a few seconds: the data stays in `data/` and nothing is downloaded again.
+Weather fetched in the Simulator and satellite imagery for a fire are also saved the first time.
+
+### Packaged data: skip the build on a new machine
+
+`data/` is not in git, so a fresh copy of the repo starts with no data. Instead of rebuilding, it can
+download a package made from a finished build (about 210 MB for the December 2026 build: a few minutes on a typical connection).
+
+**Make and publish a package** (on a machine with a complete build):
+
+```bash
+./scripts/data.sh pack
+```
+
+This writes `dist/ignis-data-<date>.tar.gz` and a `.sha256` file next to it. The package holds
+`data/processed/` (everything the app reads), `data/raw/chelsa/` (checked by `dev.sh`), the cached
+hourly weather, and `data/MANIFEST.json` (build time, git commit, and every file's size and SHA-256).
+Upload it somewhere with a direct download link, for example a GitHub release:
+
+```bash
+gh release create data-20261212 dist/ignis-data-20261212.tar.gz --title "Ignis data 2026-12-12"
+```
+
+Then add the download URL and the SHA-256 (printed by `pack`) as two lines at the end of
+`scripts/data-source.txt`, and commit that file.
+
+**On a fresh copy**, `./scripts/dev.sh` sees there is no data, downloads the package, checks its
+SHA-256, unpacks it, and skips the build. To do it by hand:
+
+```bash
+./scripts/data.sh fetch                          # the package named in scripts/data-source.txt
+./scripts/data.sh fetch <URL or file> <SHA-256>  # any package
+./scripts/data.sh fetch ... --force              # replace data that already exists
+```
+
+`fetch` refuses a package whose checksum does not match, or that contains anything outside `data/`.
+Make a new package whenever you rebuild the data (for example after changing the pipeline or the
+calibration), and update `scripts/data-source.txt`.
 
 ## 4. Run the pieces by hand
 
