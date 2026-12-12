@@ -3,3 +3,5 @@
 #   the direct download URL of the .tar.gz
 #   its SHA-256 (printed by pack, and in the .sha256 file next to it)
 # While no URL is given, ./scripts/dev.sh builds the data from the original sources.
+https://github.com/CJRobs/Ignis/releases/download/data-20261212/ignis-data-20261212.tar.gz
+b196f24ded9ff7b7e61c9c2c9397df643f890b5bb9ca4e7aeec2f0bbf16db143
