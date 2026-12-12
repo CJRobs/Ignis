@@ -163,6 +163,7 @@ def run(scn: dict):
         float(hours * 60), float(scn.get("ros_adj", 1.0)), bool(scn.get("spotting", True)),
         float(scn.get("spot_rate", 0.02)), int(scn.get("seed", 1)),
         m["cx"], m["cy"], m["lookup"], m["lx0"], m["ly0"], m["lres"], m["is_edge"],
+        sc.accel_constant(scn),
     )
     arrival, intensity, flame, ros, kind, spot, n_spots, edge = out
     res = {"arrival": arrival.astype(np.float32), "intensity": intensity, "flame": flame, "ros": ros,

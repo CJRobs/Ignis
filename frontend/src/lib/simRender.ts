@@ -40,6 +40,7 @@ export const INTENSITY_CLASSES = [
 ] as const
 
 export const FLAMING_MIN = 45 // a cell is drawn as actively burning for this long after the front arrives
+export const IGNITING_MIN = 5 // a newly reached cell brightens over this long, so slow playback shows the front creeping in
 
 /** Burned cells by arrival time, in quarters of the run (Ignis arrival ramp). */
 export const ARRIVAL_COLORS = [[126, 58, 31, 230], [166, 74, 34, 230], [210, 96, 42, 230], [240, 122, 58, 230]] as const
@@ -90,7 +91,7 @@ export function cellColor(arrival: number, intensity: number, kind: number, barr
   if (arrival >= 0 && arrival <= t) {
     if (t - arrival < FLAMING_MIN) {
       const c = INTENSITY_CLASSES.find((k) => intensity < k.max)!.color
-      return [c[0], c[1], c[2], 255]
+      return [c[0], c[1], c[2], Math.round(110 + 145 * Math.min(1, (t - arrival) / IGNITING_MIN))]
     }
     return (kind & 3) === 2 ? SIM_COLORS.backburn : burnedColor(arrival, horizon)
   }

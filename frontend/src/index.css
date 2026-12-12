@@ -230,6 +230,8 @@ details summary { cursor: pointer; }
 .tl-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .tl-controls > button { background: transparent; border: 1px solid var(--cn-border-control); border-radius: var(--cn-radius-md); width: 36px; height: 32px; color: var(--cn-text); }
 .tl-controls > button:hover { background: var(--cn-surface-raised); }
+.tl-controls > button:disabled { opacity: 0.35; cursor: default; background: transparent; }
+.tl-speed { font-family: var(--cn-font-mono); font-size: 14px; min-width: 56px; text-align: center; color: var(--cn-ember-soft); }
 .tl-controls > button.play { background: var(--cn-ember); border-color: transparent; color: var(--cn-text-on-ember); width: 44px; }
 .tl-readout { margin-left: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 12px; align-items: baseline; font-size: var(--cn-fs-small); min-width: 0; }
 .tl-date { font-family: var(--cn-font-mono); font-size: 16px; color: var(--cn-ember-soft); white-space: nowrap; }

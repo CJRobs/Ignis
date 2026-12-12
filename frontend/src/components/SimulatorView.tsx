@@ -50,6 +50,7 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
   const [busy, setBusy] = useState<string | null>(null)
   const mapRef = useRef<MapRef>(null)
   const [seedKey, setSeedKey] = useState<number | null>(null)
+  const [playKey, setPlayKey] = useState(0) // bumped after each run so playback starts from ignition
 
   useEffect(() => {
     api.simDefaults().then((d) => {
@@ -82,7 +83,8 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
       const r = await api.simRun(runSpec)
       setResult(r)
       setRanSpec(JSON.stringify(runSpec))
-      setT(runSpec.hours * 60)
+      setT(0)
+      setPlayKey((k) => k + 1)
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -339,6 +341,9 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
           <label className="check"><input type="checkbox" checked={spec.spotting} onChange={(e) => set({ spotting: e.target.checked })} />
             Spotting (embers, random)</label>
           {spec.spotting && <Slider label="Random seed" value={spec.seed} min={1} max={50} onChange={(v) => set({ seed: v })} />}
+          <label className="check"><input type="checkbox" checked={spec.acceleration ?? true} onChange={(e) => set({ acceleration: e.target.checked })} />
+            <span>Build-up from ignition<br />
+              <span className="muted small">A point ignition reaches 90% of its full spread rate after ~20 min (McAlpine &amp; Wakimoto 1991; Canadian FBP ST-X-3)</span></span></label>
           <label className="check"><input type="checkbox" checked={useCalibrated} onChange={(e) => setUseCalibrated(e.target.checked)} />
             <span>Calibrated spread rate (×{defaults.ros_adj})<br />
               <span className="muted small">{defaults.calibration ? `Fitted to ${defaults.calibration.chosen_on}` : 'Not calibrated yet: Phase 7 sets this'}</span></span></label>
@@ -402,6 +407,7 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
         assumptions={defaults.assumptions} timing={timing} interventions={spec.interventions} />
 
       <SimTimeline minutes={minutes} t={Math.min(t, minutes)} setT={setT} start={JSON.parse(ranSpec ?? JSON.stringify(spec)).start}
+        autoplay={playKey}
         burned={result ? { t_min: result.scenario.summary.series.t_min, scenario: result.scenario.summary.series.burned_ha, baseline: result.baseline?.summary.series.burned_ha } : null} />
     </>
   )
