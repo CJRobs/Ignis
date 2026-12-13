@@ -121,7 +121,7 @@ it is missing.
 | `test_fwi_reference_day` | First day of the Van Wagner and Pickett (1985) example, within 0.2 |
 | `test_engine_head_extent_matches_rothermel` | Engine head-fire extent equals Rothermel ROS × time within one cell |
 | `test_engine_symmetry_and_slope` | Symmetric spread with no wind or slope; faster uphill |
-| `test_firebreak_blocks_or_is_breached_by_flame_length` | A 30 m break stops grass fire; a 0.5 m break does not |
+| `test_firebreak_blocks_wide_and_is_breached_narrow` | A 30 m break stops grass fire; a 0.5 m break is crossed (Wilson 1988) |
 | `test_prescribed_burn_and_regrowth` | Regrowth curve shape, and that treatment reduces burned area |
 | `test_backburn_consumes_fuel_ahead_of_the_fire` | A backburn burns ahead and stops the main fire |
 | `test_spotting_is_seeded` | Same seed, same result |
@@ -131,6 +131,21 @@ it is missing.
 | `test_model_beats_baselines_out_of_sample` | CatBoost beats no-skill AP and AUC 0.5 under spatial and temporal validation; one per-fire record per modelled fire |
 | `test_web_reprojection_keeps_zero_values` | Regression test: reprojection for the browser does not turn zeros into ones |
 | `test_hex_engine_matches_square_scale_and_firebreak_holds` | Hex mesh has 30 neighbour columns (24 spread directions); hex and square areas within a factor of two; a ring of breaks holds |
+
+`tests/test_interventions.py` (chapter 06):
+
+| Test | Checks |
+|---|---|
+| `test_wilson_breach_model_matches_published_values` | 5,000 kW/m against a 1 m grass break gives 0.897, as in Wilson's nomogram; wider holds better, woody fuel and hotter fire cross more |
+| `test_calibration_factor_slows_spread_but_not_flames` | Halving the spread factor shrinks the area, leaves intensity unchanged and halves the stored ROS |
+| `test_narrow_breaks_are_breached_more_often_than_wide` | Over 12 seeds a 3 m break in shrub is crossed more often than a 12 m one; breach counts match the `how` grid |
+| `test_same_seed_same_breaches` | Breaching is repeatable with a fixed seed |
+| `test_held_backburn_stays_in_its_zone_and_stops_the_fire` | A low-intensity backburn never leaves its zone and stops the main fire |
+| `test_burned_strip_is_a_gap_for_multi_cell_moves` | The main fire cannot hop over a one-cell backburn strip |
+| `test_production_rates_follow_nwcg_tables` | Hand and dozer rates equal the NWCG table values; no dozer work above 55% slope |
+| `test_firefighting_builds_line_and_reduces_area` | Crews build line and reduce area; zero resources, or resources arriving after the run, change nothing |
+| `test_crews_cannot_hold_intense_fire` | A wind-driven chaparral head above 2,000 kW/m runs on despite ten crews and six dozers |
+| `test_paired_ensemble_reports_the_effect_of_actions` | Paired ensembles return a baseline map, per-member baseline areas, outcome rates, and crews only remove burning |
 
 What the tests do **not** check: the published metric values themselves (only that CatBoost beats
 the baselines), the validation results, the risk layer values, or the correctness of downloaded data

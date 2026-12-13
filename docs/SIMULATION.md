@@ -53,12 +53,16 @@ Mediterranean maquis as grass or trees, so shrub fire behaviour is under-represe
 
 | Intervention | How it acts | Why it is distinct |
 |---|---|---|
-| **Firebreak** | Cells on the line become a barrier with a cleared width in metres. Fire can cross only if the flame length at the approaching cell exceeds that width, or by spotting. | Passive: removes fuel in a strip. Works against low-intensity fire; fails against long flames and embers. |
-| **Prescribed burn** | Fuel load and bed depth in the polygon drop to 30% and regrow with the fuel-type recovery curve (grass τ = 0.4 years, shrub τ = 3, litter τ = 2). | Area treatment done in advance. Lowers spread rate and intensity, and loses effect as fuel regrows. |
-| **Backburn** | Ignitions along a line at a chosen time; they spread by the same physics and consume fuel ahead of the main fire. A held control line (default 8 m) is placed on the side away from the fire. | Active and time-critical: too late and the main fire arrives first; in strong wind the backburn itself can escape. |
+| **Firebreak** | Cells on the line become a barrier with a cleared width in metres. Each burning cell next to it crosses with Wilson's (1988) measured probability, from the fire's intensity at the break, the width and whether woody fuel is near. Embers can also cross. | Passive: removes fuel in a strip. Holds against low-intensity fire; hot fire and embers cross it. |
+| **Prescribed burn** | Fuel load and bed depth in the polygon drop to 30% and regrow with the fuel-type recovery curve (grass τ = 0.4 years, shrub τ = 2.2, litter τ = 2): effective for 2–4 years in shrub (Fernandes and Botelho 2003). | Area treatment done in advance. Lowers spread rate and intensity, mainly helping crews hold the fire there. |
+| **Backburn** | Ignitions along a line at a chosen time; they spread by the same physics and consume fuel ahead of the main fire. The burn is held in a zone between the line and the fire; crossing out of it is an escape (held below 2,000 kW/m, then Wilson's probability for the control-line width). | Active and time-critical: too late and the main fire arrives first; too short and it runs round the ends; in strong wind the backburn itself escapes. |
+| **Firefighting** | Hand crews, dozers and aircraft arrive at set times and build line where the fire is within their reach (Alexander 2001: hand tools < 500 kW/m, machines < 2,000, < 4,000 with aircraft), at NWCG (2021) production rates. They hold lines and firebreaks while the fire stays within reach. | Optimistic: against past Albanian fires it holds them to about 5% of their real area (VALIDATION.md). |
 
-Results always show the same fire without interventions (same weather, fuel and random seed), so
-the difference is caused by the interventions alone.
+The calibration factor (×0.5) slows the fire's travel only; intensity, flames, spotting and
+breaching use the uncalibrated Rothermel rate. Results always show the same fire with nothing done
+(same weather, fuel and random seed), so the difference is caused by the actions alone. Breaching,
+escapes and spotting are random, so judge an action by its burn-probability ensemble, which repeats
+the comparison in every run. The method and sources are in methodology chapter 06.
 
 ### Intervention search (Phase 7)
 
@@ -92,7 +96,7 @@ panel shows the 10th, 50th and 90th percentile of burned area over time, the cha
 mapped settlement is reached and its median arrival time, and which input drives the range of
 outcomes. Thirty runs take about a second on squares and two on hexagons. The spread-factor width is
 the error spread measured by the replay validation; on held-out fires the real area fell inside the
-10th–90th percentile range 85% of the time (VALIDATION.md). Method: FSim-style burn probability
+10th–90th percentile range 84% of the time (VALIDATION.md). Method: FSim-style burn probability
 (Finney et al. 2011), input-uncertainty ensembles (Benali et al. 2016).
 
 ## Grids: H3 hexagons (default) or 100 m squares

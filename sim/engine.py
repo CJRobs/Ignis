@@ -6,11 +6,26 @@ The rate of spread along each move comes from Rothermel's model with wind and sl
 an elliptical fire shape, evaluated with the weather of the hour in which the source cell ignites.
 This is the same idea as FlamMap's minimum-travel-time method, simplified.
 
+Calibration factor (ros_adj) and physics: ros_adj scales how fast the fire travels, nothing else.
+Fireline intensity, flame length, spotting, firebreak breaching and what firefighters can hold all
+use the uncalibrated Rothermel rate. The factor corrects burned AREA against mapped fires (it absorbs
+fuel-map error, unmodelled suppression and so on); it is not evidence that flames were half as long.
+
 Interventions act through the inputs:
-- firebreaks: barrier cells with a cleared width in metres. Fire cannot enter them; it can jump
-  across only if the flame length at the source cell exceeds the cleared width, or by spotting.
+- firebreaks: barrier cells with a cleared width in metres. Fire cannot enter them. Each burning
+  cell next to a break crosses it with Wilson's (1988) probability for the fireline intensity
+  reaching the break, its width and whether woody fuel is near (sim/suppression.py), or by spotting.
 - prescribed burns and fuel regrowth: per-cell fuel load and depth multipliers.
-- backburns: extra ignitions placed at a chosen time, which then spread by the same physics.
+- backburns: extra ignitions placed at a chosen time, which then spread by the same physics, inside
+  a held zone (zone_w > 0) between the burn line and the fire. A backburn crossing the zone's edge
+  is an escape: the edge holds while intensity there is within machine reach (Alexander 2001), and
+  above that it is crossed with Wilson's probability for a break of the control line's width.
+- firefighting (optional): crews and dozers arrive at set times and build line against the fire
+  where its intensity is within their reach (Alexander 2001: hand tools < 500 kW/m, machines
+  < 2000 kW/m, < 4000 kW/m with aircraft), at published production rates (NWCG 2021). A cell where
+  line is built cannot be entered while crews can hold it; if the fire there later burns beyond
+  their reach, it crosses the line with Wilson's probability for a break of the line's width.
+  Crews also patrol firebreaks: a breach that crews on scene could hold is held.
 
 Acceleration (optional, on in scenario runs): a fire lit from a point does not spread at its
 equilibrium Rothermel rate straight away. Following McAlpine and Wakimoto (1991) as adopted in the
@@ -21,11 +36,13 @@ integrated distance D(x) = R_eq * (x + (exp(-a x) - 1) / a) (eq 71), solved exac
 burning cell carries the ignition time of the fire that reached it; spot fires start a new
 acceleration phase. Backburns are line ignitions and are treated as already at equilibrium.
 
-Spotting is optional and stochastic (seeded): cells burning above 1,000 kW/m loft embers that
-land downwind and may start new fires depending on fine fuel moisture. It is a heuristic, not a
-validated ember transport model.
+Spotting is optional and stochastic (seeded): cells burning above 1,500 kW/m, where significant
+spotting begins (Alexander 2001, after Taylor and Wendel 1964 and Hough and Albini 1978), loft
+embers that land downwind and may start new fires depending on fine fuel moisture. Ember counts
+and distances are a heuristic, not a validated ember transport model.
 
-Everything here is SIMULATED. No fire suppression is modelled.
+All random draws (spotting, breaching) come from one seeded generator, so a run is repeatable.
+Everything here is SIMULATED.
 """
 import heapq
 import math
@@ -34,6 +51,8 @@ import numba as nb
 import numpy as np
 
 from sim.rothermel import FT_PER_MIN_TO_M_PER_MIN, byram_kw_m, flame_length_m, head_fire, ros_direction, rothermel
+from sim.suppression import (BACKBURN_HOLD_KW, BANK_MIN, WILSON_B0, WILSON_BI, WILSON_BW_OPEN, WILSON_BW_WOODY,
+                             engine_arrays)
 
 # 16-neighbour stencil (row, col); row increases southwards.
 OFFSETS = np.array([
@@ -52,6 +71,10 @@ for _k, (_dr, _dc) in enumerate(OFFSETS):
 VIA = _VIA
 
 KIND_MAIN, KIND_BACKBURN = 1, 2
+# How a cell was reached (the "how" output): normally, across a firebreak, across a crew-built
+# line, or by a backburn escaping its held zone.
+HOW_SPREAD, HOW_BREACH, HOW_LINE_BREACH, HOW_ESCAPE = 0, 1, 2, 3
+SPOT_MIN_KW = 1500.0
 
 # Point-source acceleration constant for open fuel types, per minute (ST-X-3 eq 72).
 ACCEL_POINT = 0.115
@@ -100,10 +123,57 @@ def accel_arrival(t, t0, d_over_r, a):
 
 
 @nb.njit(cache=True)
-def _spread(fuel, tan_slope, upslope, load_mult, depth_mult, barrier_w, fuel_tab,
+def breach_p(i_kw, width_m, fuel_model):
+    """Wilson (1988) breach probability; woody fuel (not grass models 1 and 3) counts as trees near the break."""
+    b = WILSON_BW_OPEN if (fuel_model == 1 or fuel_model == 3) else WILSON_BW_WOODY
+    z = WILSON_B0 + WILSON_BI * i_kw - b * width_m
+    if z > 30.0:
+        return 1.0
+    if z < -30.0:
+        return 0.0
+    return 1.0 / (1.0 + math.exp(-z))
+
+
+@nb.njit(cache=True)
+def _crews_hold(t, i_dir, sup_arr, sup_units, sup_ceil, sup_ceil_air, air_t):
+    """True if firefighters on scene at time t can hold fire of this intensity at a line or break."""
+    for c in range(2):
+        ceil = sup_ceil_air[c] if t >= air_t else sup_ceil[c]
+        if sup_units[c] > 0.0 and t >= sup_arr[c] and i_dir < ceil:
+            return True
+    return False
+
+
+@nb.njit(cache=True)
+def _build_line(t, i_dir, ci, sup_arr, sup_units, sup_ceil, sup_ceil_air, air_t, sup_rate, line_len, ready, built):
+    """Try to build line across cell ci by time t. Hand crews first, then dozers. Returns class or -1.
+
+    ready[c] is when class c finishes the work already given to it; up to BANK_MIN minutes of idle
+    time can be used, so line built by t must have been started no earlier than t - BANK_MIN.
+    """
+    for c in range(2):
+        u = sup_units[c]
+        ceil = sup_ceil_air[c] if t >= air_t else sup_ceil[c]
+        if u <= 0.0 or t < sup_arr[c] or i_dir >= ceil:
+            continue
+        rate = sup_rate[c, ci]
+        if rate <= 0.0:
+            continue
+        start = max(ready[c], t - BANK_MIN, sup_arr[c])
+        fin = start + line_len[ci] / (rate * u)
+        if fin <= t:
+            ready[c] = fin
+            built[c] += line_len[ci]
+            return c
+    return -1
+
+
+@nb.njit(cache=True)
+def _spread(fuel, tan_slope, upslope, load_mult, depth_mult, barrier_w, zone_w, fuel_tab,
             ign_r, ign_c, ign_t, ign_kind,
             wind_kmh, wind_from_deg, m1, m10, m100, mlive,
-            t_max, ros_adj, cell, spotting, spot_rate, seed, offsets, via, accel):
+            t_max, ros_adj, cell, spotting, spot_rate, seed, offsets, via, accel,
+            sup_on, sup_arr, sup_units, sup_ceil, sup_ceil_air, air_t, sup_width, sup_rate, line_len):
     H, W = fuel.shape
     arrival = np.full((H, W), np.inf, dtype=np.float64)  # float64: float32 rounding breaks the stale-entry test
     intensity = np.zeros((H, W), dtype=np.float32)
@@ -111,8 +181,13 @@ def _spread(fuel, tan_slope, upslope, load_mult, depth_mult, barrier_w, fuel_tab
     ros = np.zeros((H, W), dtype=np.float32)
     kind = np.zeros((H, W), dtype=np.int8)
     spot = np.zeros((H, W), dtype=np.bool_)
+    how = np.zeros((H, W), dtype=np.int8)
+    sup_line = np.zeros((H, W), dtype=np.float32)  # width of crew-built line in the cell, m
     done = np.zeros((H, W), dtype=np.bool_)
     origin = np.full((H, W), NO_ORIGIN)  # ignition time of the fire that reached each cell
+    ready = sup_arr.copy()
+    built = np.zeros(2)
+    held = np.zeros(2, dtype=np.int64)  # crossings stopped: [firebreak patrolled, crew line held]
     np.random.seed(seed)
     nh = wind_kmh.shape[0]
     n_spots = 0
@@ -144,6 +219,7 @@ def _spread(fuel, tan_slope, upslope, load_mult, depth_mult, barrier_w, fuel_tab
             continue
         if r == 0 or c == 0 or r == H - 1 or c == W - 1:
             edge_hit = True
+        u_cell = np.random.random()  # one draw per burning cell for every crossing it attempts
         h = min(int(t // 60.0), nh - 1)
         fm = fuel[r, c]
         row = fuel_tab[fm]
@@ -153,18 +229,19 @@ def _spread(fuel, tan_slope, upslope, load_mult, depth_mult, barrier_w, fuel_tab
         u_mid = wind_kmh[h] / 1.15 * row[8] * 1000.0 / 0.3048 / 60.0
         wind_to = math.radians(wind_from_deg[h] + 180.0)
         r_head, head_az, ecc = head_fire(r0, ir, sigma, beta, ratio, u_mid, wind_to, tan_slope[r, c], upslope[r, c])
-        r_head *= ros_adj
         t0 = origin[r, c]
         fac = accel_frac(t - t0, accel)  # share of the equilibrium rate reached by now
-        i_head = byram_kw_m(ir, sigma, r_head * fac)
+        i_head = byram_kw_m(ir, sigma, r_head * fac)  # physical (uncalibrated) intensity
         if intensity[r, c] == 0.0:
             intensity[r, c] = i_head  # head-fire intensity at the cell (worst case)
             flame[r, c] = flame_length_m(i_head)
-            ros[r, c] = r_head * fac * FT_PER_MIN_TO_M_PER_MIN
+            ros[r, c] = r_head * ros_adj * fac * FT_PER_MIN_TO_M_PER_MIN
+        in_zone = src_kind == KIND_BACKBURN and zone_w[r, c] > 0
+        attack = sup_on and src_kind == KIND_MAIN
 
         for k in range(16):
-            rk = ros_direction(r_head, head_az, ecc, az[k]) * FT_PER_MIN_TO_M_PER_MIN  # m/min
-            if rk <= 1e-6:
+            rk_ft = ros_direction(r_head, head_az, ecc, az[k])  # physical rate along the move, ft/min
+            if rk_ft * FT_PER_MIN_TO_M_PER_MIN <= 1e-6:
                 continue
             nr, nc = r + offsets[k, 0], c + offsets[k, 1]
             if nr < 0 or nc < 0 or nr >= H or nc >= W:
@@ -172,6 +249,7 @@ def _spread(fuel, tan_slope, upslope, load_mult, depth_mult, barrier_w, fuel_tab
             # obstacles on the way: firebreaks (any) and natural fuel gaps (both side cells)
             blocked_w = 0.0
             gap = 0
+            lined = 0
             for v in range(2):
                 vr, vc = via[k, v, 0], via[k, v, 1]
                 if vr == -99:
@@ -179,17 +257,24 @@ def _spread(fuel, tan_slope, upslope, load_mult, depth_mult, barrier_w, fuel_tab
                 pr, pc = r + vr, c + vc
                 if barrier_w[pr, pc] > 0:
                     blocked_w = max(blocked_w, barrier_w[pr, pc])
-                if fuel[pr, pc] == 0:
-                    gap += 1
+                if fuel[pr, pc] == 0 or (done[pr, pc] and kind[pr, pc] != src_kind):
+                    gap += 1  # no fuel, or already burned out by the other fire (backburn strip)
+                if sup_line[pr, pc] > 0:
+                    lined += 1
+            if attack and lined > 0 and (k >= 8 or lined == 2):
+                continue  # a move may not skip over a crew-built line
             if barrier_w[nr, nc] > 0:
                 blocked_w = max(blocked_w, barrier_w[nr, nc])
             d = dist[k]
+            i_dir = byram_kw_m(ir, sigma, fac * rk_ft)  # intensity of the fire moving this way
+            mode = HOW_SPREAD
             if blocked_w > 0:
                 if k >= 8:
                     continue
-                # breach: flames longer than the cleared width carry fire across it
-                fl = flame_length_m(byram_kw_m(ir, sigma, fac * rk / FT_PER_MIN_TO_M_PER_MIN))
-                if fl <= blocked_w:
+                if u_cell >= breach_p(i_dir, blocked_w, fm):
+                    continue
+                if attack and _crews_hold(t, i_dir, sup_arr, sup_units, sup_ceil, sup_ceil_air, air_t):
+                    held[0] += 1
                     continue
                 jumped = False
                 for step in range(1, 6):
@@ -201,18 +286,40 @@ def _spread(fuel, tan_slope, upslope, load_mult, depth_mult, barrier_w, fuel_tab
                         break
                 if not jumped:
                     continue
+                mode = HOW_BREACH
             elif gap == 2:
                 continue
             if fuel[nr, nc] == 0 or done[nr, nc]:
                 continue
-            ta = accel_arrival(t, t0, d / rk, accel)
+            if in_zone and zone_w[nr, nc] <= 0:
+                # backburn reaching the edge of its held zone
+                if i_dir < BACKBURN_HOLD_KW or u_cell >= breach_p(i_dir, zone_w[r, c], fm):
+                    continue
+                mode = HOW_ESCAPE
+            if attack:
+                ci = nr * W + nc
+                if sup_line[nr, nc] > 0:
+                    if _crews_hold(t, i_dir, sup_arr, sup_units, sup_ceil, sup_ceil_air, air_t):
+                        held[1] += 1
+                        continue
+                    if u_cell >= breach_p(i_dir, sup_line[nr, nc], fm):
+                        continue
+                    mode = HOW_LINE_BREACH
+                elif arrival[nr, nc] == np.inf:
+                    cls = _build_line(t, i_dir, ci, sup_arr, sup_units, sup_ceil, sup_ceil_air, air_t,
+                                      sup_rate, line_len, ready, built)
+                    if cls >= 0:
+                        sup_line[nr, nc] = sup_width[cls]
+                        continue
+            ta = accel_arrival(t, t0, d / (rk_ft * FT_PER_MIN_TO_M_PER_MIN * ros_adj), accel)
             if ta < arrival[nr, nc]:
                 arrival[nr, nc] = ta
                 kind[nr, nc] = src_kind
                 origin[nr, nc] = t0
+                how[nr, nc] = mode
                 heapq.heappush(heap, (ta, nr * W + nc, src_kind))
 
-        if spotting and i_head > 1000.0 and wind_kmh[h] > 5.0:
+        if spotting and i_head > SPOT_MIN_KW and wind_kmh[h] > 5.0:
             lam = spot_rate * min(i_head / 1000.0, 30.0)
             n = np.random.poisson(lam)
             for _ in range(n):
@@ -233,6 +340,7 @@ def _spread(fuel, tan_slope, upslope, load_mult, depth_mult, barrier_w, fuel_tab
                         kind[sr, sc] = src_kind
                         origin[sr, sc] = ta  # a spot fire starts its own acceleration
                         spot[sr, sc] = True
+                        how[sr, sc] = HOW_SPREAD
                         n_spots += 1
                         heapq.heappush(heap, (ta, sr * W + sc, src_kind))
 
@@ -242,39 +350,61 @@ def _spread(fuel, tan_slope, upslope, load_mult, depth_mult, barrier_w, fuel_tab
                 arrival[r, c] = np.inf
                 kind[r, c] = 0
                 spot[r, c] = False
-    return arrival, intensity, flame, ros, kind, spot, n_spots, edge_hit
+                how[r, c] = 0
+    return arrival, intensity, flame, ros, kind, spot, how, sup_line, n_spots, edge_hit, held, built
+
+
+def _sup_args(sup):
+    return (bool(sup["on"]), sup["arr"].astype(np.float64), sup["units"].astype(np.float64),
+            sup["ceil"].astype(np.float64), sup["ceil_air"].astype(np.float64), float(sup["air_t"]),
+            sup["width"].astype(np.float64), np.ascontiguousarray(sup["rate"], dtype=np.float64),
+            np.ascontiguousarray(sup["line_len"], dtype=np.float64))
+
+
+def _result(arrival, intensity, flame, ros, kind, spot, how, sup_line, n_spots, edge_hit, held, built):
+    burned = np.isfinite(arrival)
+    return {"arrival": arrival.astype(np.float32), "intensity": intensity, "flame": flame, "ros": ros, "kind": kind,
+            "spot": spot, "how": how, "sup_line": sup_line, "n_spots": int(n_spots), "edge_hit": bool(edge_hit),
+            "breach_cells": int(((how == HOW_BREACH) & burned).sum()),
+            "line_breach_cells": int(((how == HOW_LINE_BREACH) & burned).sum()),
+            "escape_cells": int(((how == HOW_ESCAPE) & burned).sum()),
+            "break_patrol_held": int(held[0]), "line_held": int(held[1]),
+            "line_m": [round(float(built[0])), round(float(built[1]))]}
 
 
 def spread(fuel, tan_slope, upslope, fuel_tab, ignitions, weather, *, load_mult=None, depth_mult=None,
-           barrier_w=None, t_max=24 * 60, ros_adj=1.0, cell=100.0, spotting=True, spot_rate=0.02, seed=1,
-           accel=0.0):
+           barrier_w=None, zone_w=None, t_max=24 * 60, ros_adj=1.0, cell=100.0, spotting=True, spot_rate=0.02, seed=1,
+           accel=0.0, suppression=None):
     """Run one simulation.
 
     ignitions: list of (row, col, time_min, kind)
     weather: dict of hourly arrays: wind_kmh (10 m), wind_from_deg, m1, m10, m100 (fractions), plus mlive
     accel: point-source acceleration constant per minute (ACCEL_POINT = 0.115); 0 = spread at the
-        equilibrium rate from the first minute, as in the calibration and validation replays.
-    Returns dict of arrays (arrival minutes, intensity kW/m, flame m, ros m/min, kind, spot) and counters.
+        equilibrium rate from the first minute.
+    zone_w: per cell, the control-line width holding a backburn inside its zone (0 outside any zone).
+    suppression: firefighting spec (sim/suppression.py DEFAULT_RESPONSE keys plus "enabled"), or None.
+    Returns dict of arrays (arrival minutes, intensity kW/m, flame m, ros m/min, kind, spot, how,
+    sup_line) and counters.
     """
     shape = fuel.shape
     ones = np.ones(shape, dtype=np.float32)
     ig = np.array(ignitions, dtype=np.float64).reshape(-1, 4)
+    sup = engine_arrays(suppression, np.asarray(fuel), np.asarray(tan_slope), float(cell))
     out = _spread(
         fuel.astype(np.int64), tan_slope.astype(np.float64), upslope.astype(np.float64),
         (load_mult if load_mult is not None else ones).astype(np.float64),
         (depth_mult if depth_mult is not None else ones).astype(np.float64),
         (barrier_w if barrier_w is not None else np.zeros(shape)).astype(np.float64),
+        (zone_w if zone_w is not None else np.zeros(shape)).astype(np.float64),
         fuel_tab,
         ig[:, 0].astype(np.int64), ig[:, 1].astype(np.int64), ig[:, 2].astype(np.float64), ig[:, 3].astype(np.int64),
         np.asarray(weather["wind_kmh"], dtype=np.float64), np.asarray(weather["wind_from_deg"], dtype=np.float64),
         np.asarray(weather["m1"], dtype=np.float64), np.asarray(weather["m10"], dtype=np.float64),
         np.asarray(weather["m100"], dtype=np.float64), float(weather["mlive"]),
         float(t_max), float(ros_adj), float(cell), bool(spotting), float(spot_rate), int(seed), OFFSETS, VIA,
-        float(accel),
+        float(accel), *_sup_args(sup),
     )
-    arrival, intensity, flame, ros, kind, spot, n_spots, edge_hit = out
-    return {"arrival": arrival.astype(np.float32), "intensity": intensity, "flame": flame, "ros": ros, "kind": kind, "spot": spot,
-            "n_spots": int(n_spots), "edge_hit": bool(edge_hit)}
+    return _result(*out)
 
 
 # ---------------------------------------------------------------------------
@@ -286,11 +416,12 @@ def spread(fuel, tan_slope, upslope, fuel_tab, ignitions, weather, *, load_mult=
 # ---------------------------------------------------------------------------
 
 @nb.njit(cache=True)
-def _spread_graph(fuel, tan_slope, upslope, load_mult, barrier_w, fuel_tab,
+def _spread_graph(fuel, tan_slope, upslope, load_mult, barrier_w, zone_w, fuel_tab,
                   nbr, dist, az, via, ign_i, ign_t, ign_kind,
                   wind_kmh, wind_from_deg, m1, m10, m100, mlive,
                   t_max, ros_adj, spotting, spot_rate, seed,
-                  cx, cy, lookup, lx0, ly0, lres, is_edge, accel=0.0, k_long=1 << 30, k_jump=1 << 30):
+                  cx, cy, lookup, lx0, ly0, lres, is_edge, accel, k_long, k_jump,
+                  sup_on, sup_arr, sup_units, sup_ceil, sup_ceil_air, air_t, sup_width, sup_rate, line_len):
     N, K = nbr.shape
     arrival = np.full(N, np.inf)
     intensity = np.zeros(N, dtype=np.float32)
@@ -298,8 +429,13 @@ def _spread_graph(fuel, tan_slope, upslope, load_mult, barrier_w, fuel_tab,
     ros = np.zeros(N, dtype=np.float32)
     kind = np.zeros(N, dtype=np.int8)
     spot = np.zeros(N, dtype=np.bool_)
+    how = np.zeros(N, dtype=np.int8)
+    sup_line = np.zeros(N, dtype=np.float32)
     done = np.zeros(N, dtype=np.bool_)
     origin = np.full(N, NO_ORIGIN)
+    ready = sup_arr.copy()
+    built = np.zeros(2)
+    held = np.zeros(2, dtype=np.int64)
     np.random.seed(seed)
     nh = wind_kmh.shape[0]
     LH, LW = lookup.shape
@@ -324,32 +460,36 @@ def _spread_graph(fuel, tan_slope, upslope, load_mult, barrier_w, fuel_tab,
             continue
         if is_edge[i]:
             edge_hit = True
+        u_cell = np.random.random()
         h = min(int(t // 60.0), nh - 1)
-        row = fuel_tab[fuel[i]]
+        fm = fuel[i]
+        row = fuel_tab[fm]
         r0, ir, sigma, beta, ratio = rothermel(row, load_mult[i], load_mult[i], m1[h], m10[h], m100[h], mlive)
         if r0 <= 0.0:
             continue
         u_mid = wind_kmh[h] / 1.15 * row[8] * 1000.0 / 0.3048 / 60.0
         wind_to = math.radians(wind_from_deg[h] + 180.0)
         r_head, head_az, ecc = head_fire(r0, ir, sigma, beta, ratio, u_mid, wind_to, tan_slope[i], upslope[i])
-        r_head *= ros_adj
         t0 = origin[i]
         fac = accel_frac(t - t0, accel)
         i_head = byram_kw_m(ir, sigma, r_head * fac)
         if intensity[i] == 0.0:
             intensity[i] = i_head
             flame[i] = flame_length_m(i_head)
-            ros[i] = r_head * fac * FT_PER_MIN_TO_M_PER_MIN
+            ros[i] = r_head * ros_adj * fac * FT_PER_MIN_TO_M_PER_MIN
+        in_zone = src_kind == KIND_BACKBURN and zone_w[i] > 0
+        attack = sup_on and src_kind == KIND_MAIN
         for k in range(K):
             j = nbr[i, k]
             if j < 0 or done[j] or fuel[j] == 0:
                 continue
-            rk = ros_direction(r_head, head_az, ecc, az[i, k]) * FT_PER_MIN_TO_M_PER_MIN
-            if rk <= 1e-6:
+            rk_ft = ros_direction(r_head, head_az, ecc, az[i, k])
+            if rk_ft * FT_PER_MIN_TO_M_PER_MIN <= 1e-6:
                 continue
             blocked_w = barrier_w[j] if barrier_w[j] > 0 else 0.0
             gap = 0
             nvia = 0
+            lined = 0
             for v in range(2):
                 p = via[i, k, v]
                 if p < 0:
@@ -357,39 +497,68 @@ def _spread_graph(fuel, tan_slope, upslope, load_mult, barrier_w, fuel_tab,
                 nvia += 1
                 if barrier_w[p] > 0:
                     blocked_w = max(blocked_w, barrier_w[p])
-                if fuel[p] == 0:
-                    gap += 1
+                if fuel[p] == 0 or (done[p] and kind[p] != src_kind):
+                    gap += 1  # no fuel, or already burned out by the other fire (backburn strip)
+                if sup_line[p] > 0:
+                    lined += 1
+            if attack and lined > 0 and lined == nvia:
+                continue  # a move may not pass between crew-built line cells
+            i_dir = byram_kw_m(ir, sigma, fac * rk_ft)
+            mode = HOW_SPREAD
             if blocked_w > 0:
-                # Cannot land in a break; can jump one break cell if flames are longer than its width.
-                # Long moves (k_long <= k < k_jump) never cross a break.
+                # Cannot land in a break; can jump one break cell. Long moves (k_long <= k < k_jump)
+                # never cross a break.
                 if barrier_w[j] > 0 or (k >= k_long and k < k_jump):
                     continue
-                if flame_length_m(byram_kw_m(ir, sigma, fac * rk / FT_PER_MIN_TO_M_PER_MIN)) <= blocked_w:
+                if u_cell >= breach_p(i_dir, blocked_w, fm):
                     continue
+                if attack and _crews_hold(t, i_dir, sup_arr, sup_units, sup_ceil, sup_ceil_air, air_t):
+                    held[0] += 1
+                    continue
+                mode = HOW_BREACH
             elif k >= k_jump:
                 continue  # jump-only move and there is no break to jump
             elif k >= k_long:
                 # A long move carries the source cell's rate the whole way, so it is allowed only
                 # through uniform fuel: it may not skip a non-burnable cell or a different fuel.
-                if gap > 0 or fuel[j] != fuel[i]:
+                if gap > 0 or fuel[j] != fm:
                     continue
                 mixed = False
                 for v in range(2):
                     p = via[i, k, v]
-                    if p >= 0 and fuel[p] != fuel[i]:
+                    if p >= 0 and (fuel[p] != fm or sup_line[p] > 0 or (in_zone and zone_w[p] <= 0)):
                         mixed = True
                 if mixed:
                     continue
             elif nvia > 0 and gap == nvia:
                 continue  # every cell between is non-burnable
-            ta = accel_arrival(t, t0, dist[i, k] / rk, accel)
+            if in_zone and zone_w[j] <= 0:
+                if i_dir < BACKBURN_HOLD_KW or u_cell >= breach_p(i_dir, zone_w[i], fm):
+                    continue
+                mode = HOW_ESCAPE
+            if attack:
+                if sup_line[j] > 0:
+                    if _crews_hold(t, i_dir, sup_arr, sup_units, sup_ceil, sup_ceil_air, air_t):
+                        held[1] += 1
+                        continue
+                    if u_cell >= breach_p(i_dir, sup_line[j], fm):
+                        continue
+                    mode = HOW_LINE_BREACH
+                elif arrival[j] == np.inf:
+                    cls = _build_line(t, i_dir, j, sup_arr, sup_units, sup_ceil, sup_ceil_air, air_t,
+                                      sup_rate, line_len, ready, built)
+                    if cls >= 0:
+                        sup_line[j] = sup_width[cls]
+                        continue
+            ta = accel_arrival(t, t0, dist[i, k] / (rk_ft * FT_PER_MIN_TO_M_PER_MIN * ros_adj), accel)
             if ta < arrival[j]:
                 arrival[j] = ta
                 kind[j] = src_kind
                 origin[j] = t0
+                how[j] = mode
                 heapq.heappush(heap, (ta, int(j), src_kind))
 
-        if spotting and i_head > 1000.0 and wind_kmh[h] > 5.0:
+        if spotting and i_head > SPOT_MIN_KW and wind_kmh[h] > 5.0:
             n = np.random.poisson(spot_rate * min(i_head / 1000.0, 30.0))
             for _ in range(n):
                 dd = math.exp(math.log(50.0 + 10.0 * wind_kmh[h]) + 0.6 * np.random.standard_normal())
@@ -410,6 +579,7 @@ def _spread_graph(fuel, tan_slope, upslope, load_mult, barrier_w, fuel_tab,
                         kind[s] = src_kind
                         origin[s] = ta
                         spot[s] = True
+                        how[s] = HOW_SPREAD
                         n_spots += 1
                         heapq.heappush(heap, (ta, int(s), src_kind))
 
@@ -418,4 +588,24 @@ def _spread_graph(fuel, tan_slope, upslope, load_mult, barrier_w, fuel_tab,
             arrival[i] = np.inf
             kind[i] = 0
             spot[i] = False
-    return arrival, intensity, flame, ros, kind, spot, n_spots, edge_hit
+            how[i] = 0
+    return arrival, intensity, flame, ros, kind, spot, how, sup_line, n_spots, edge_hit, held, built
+
+
+def spread_graph(m: dict, fuel, tan_slope, upslope, load, barrier_w, zone_w, fuel_tab, ign, weather, *, t_max,
+                 ros_adj=1.0, spotting=True, spot_rate=0.02, seed=1, accel=0.0, k_long=1 << 30, k_jump=1 << 30,
+                 suppression=None, line_len=None):
+    """Graph-engine wrapper: m is a mesh dict (sim/hexgrid.mesh); ign = (cell index, time, kind) arrays."""
+    w = weather
+    sup = engine_arrays(suppression, np.asarray(fuel), np.asarray(tan_slope),
+                        line_len if line_len is not None else 100.0)
+    out = _spread_graph(
+        fuel, tan_slope, upslope, load, barrier_w, zone_w, fuel_tab,
+        m["nbr"], m["dist"], m["az"], m["via"], *ign,
+        np.asarray(w["wind_kmh"], float), np.asarray(w["wind_from_deg"], float), np.asarray(w["m1"], float),
+        np.asarray(w["m10"], float), np.asarray(w["m100"], float), float(w["mlive"]),
+        float(t_max), float(ros_adj), bool(spotting), float(spot_rate), int(seed),
+        m["cx"], m["cy"], m["lookup"], m["lx0"], m["ly0"], m["lres"], m["is_edge"],
+        float(accel), int(k_long), int(k_jump), *_sup_args(sup),
+    )
+    return _result(*out)

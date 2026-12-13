@@ -84,13 +84,13 @@ def test_engine_symmetry_and_slope():
     assert np.isfinite(up) and up < down
 
 
-def test_firebreak_blocks_or_is_breached_by_flame_length():
+def test_firebreak_blocks_wide_and_is_breached_narrow():
     fuel, z, _ = _flat()
     barrier = np.zeros(fuel.shape)
     barrier[:, 120] = 30.0  # 30 m cleared strip north-south, east of the ignition
     res = spread(fuel, z, z, FT, [(100, 100, 0, 1)], _weather(), barrier_w=barrier, t_max=600, spotting=False)
-    assert not np.isfinite(res["arrival"][:, 121:]).any()  # grass flames ~1.5 m cannot cross 30 m
-    barrier[:, 120] = 0.5  # a path narrower than the flames
+    assert not np.isfinite(res["arrival"][:, 121:]).any()  # Wilson (1988): ~0 chance for 30 m in grass
+    barrier[:, 120] = 0.5  # a scraped path: crossed most of the time
     res = spread(fuel, z, z, FT, [(100, 100, 0, 1)], _weather(), barrier_w=barrier, t_max=600, spotting=False)
     assert np.isfinite(res["arrival"][:, 121:]).any()
 

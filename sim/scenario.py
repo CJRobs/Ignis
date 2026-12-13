@@ -14,6 +14,8 @@ A scenario is a plain dict (JSON from the API, or Python in batch runs):
           {"type": "prescribed_burn", "polygon": [[lon, lat], ...], "years_since": 1},
           {"type": "backburn", "line": [[lon, lat], ...], "start_min": 60, "control_width_m": 8},
       ],
+      "suppression": {"enabled": true, "hand_crews": 2, "crew_arrival_min": 45, "dozers": 1,
+                      "dozer_arrival_min": 90, "aircraft": false, "aircraft_arrival_min": 180},
       "spotting": true, "seed": 1, "domain_km": 40, "fuel_mapping": "default", "ros_adj": 1.0,
       "acceleration": true,                 # point-source build-up (McAlpine & Wakimoto 1991)
     }
@@ -45,10 +47,15 @@ TO_METRIC = Transformer.from_crs("EPSG:4326", CRS_METRIC, always_xy=True)
 TO_WGS84 = Transformer.from_crs(CRS_METRIC, "EPSG:4326", always_xy=True)
 
 # Fuel recovery after burning: fraction of pre-fire fuel f(t) = 1 - (1 - f0) * exp(-t / tau),
-# applied to both load and bed depth. tau in years, by fuel model. Assumed values, documented in
-# docs/SIMULATION.md: grass recovers within a season, Mediterranean shrub over several years.
-REGROWTH_TAU_YEARS = {1: 0.4, 2: 1.5, 3: 0.4, 4: 3.0, 5: 2.5, 6: 3.0, 7: 2.5, 8: 2.0, 9: 2.0, 10: 2.5}
+# applied to both load and bed depth. tau in years, by fuel model. Grass recovers within a season.
+# Shrub values follow the Mediterranean evidence that prescribed burning in shrubland stays
+# effective for 2-4 years (Fernandes and Botelho 2003) and barely beyond 5 (Portuguese shrubland
+# study, Fire Ecology 2023): with tau = 2.2 the fuel is back to 71% at 2 years, 89% at 4 and 93% at 5.
+# Rothermel's spread rate scales roughly with load when load and depth fall together.
+REGROWTH_TAU_YEARS = {1: 0.4, 2: 1.5, 3: 0.4, 4: 2.5, 5: 2.2, 6: 2.2, 7: 2.2, 8: 2.0, 9: 2.0, 10: 2.5}
 RESIDUAL_WILDFIRE = 0.10
+# A prescribed burn is lit in mild weather and leaves more behind than a wildfire: about 30% of
+# the fuel (an assumption, not a measured Albanian value).
 RESIDUAL_PRESCRIBED = 0.30
 
 
@@ -160,6 +167,19 @@ def _rasterize(geoms, win: Window, value=1, all_touched=True, dtype="float32"):
                               all_touched=all_touched, dtype=dtype)
 
 
+def backburn_zone(line: LineString, fire_xy, cell_m: float):
+    """The area a backburn is meant to burn: from its line towards the fire, between the line's ends.
+
+    A single-sided buffer of the line on the fire's side, as deep as the gap to the fire (less one
+    cell), plus the line itself. Fire crossing the zone's other edges is a backburn escape.
+    """
+    fire = Point(*fire_xy)
+    depth = max(line.distance(fire) - cell_m, cell_m)
+    left, right = line.buffer(depth, single_sided=True), line.buffer(-depth, single_sided=True)
+    side = left if left.distance(fire) <= right.distance(fire) else right
+    return side.union(line.buffer(cell_m * 0.75))
+
+
 def _nearest_burnable(fuel, r, c, radius):
     H, W = fuel.shape
     best, best_d = None, None
@@ -204,6 +224,7 @@ def build_inputs(scn: dict):
     burned_before = np.isfinite(years)
 
     barrier = np.zeros(fuel.shape, dtype=np.float32)
+    zone = np.zeros(fuel.shape, dtype=np.float32)  # held backburn zones: control-line width, 0 outside
     treated = np.zeros(fuel.shape, dtype=bool)
     ignitions = []
     notes = []
@@ -235,23 +256,21 @@ def build_inputs(scn: dict):
             for r, c in cells:
                 ignitions.append((int(r), int(c), float(iv.get("start_min", 60)), KIND_BACKBURN))
             cw = float(iv.get("control_width_m", 8))
-            if cw > 0:
-                # Held control line (road or dozer line) one cell outside the burn, on the side away from the fire.
-                fire = Point(cx, cy)
-                off = transform.a * 1.5
-                left, right = line.offset_curve(off), line.offset_curve(-off)
-                away = left if left.distance(fire) > right.distance(fire) else right
-                ctrl = _rasterize([away], win) > 0
-                barrier[ctrl] = np.maximum(barrier[ctrl], cw)
+            if cw > 0:  # 0 = an unheld burn, free to spread anywhere
+                z = (_rasterize([backburn_zone(line, (cx, cy), transform.a)], win, all_touched=False) > 0)
+                z |= _rasterize([line], win) > 0
+                zone[z] = np.maximum(zone[z], cw)
     weather = hourly_weather(scn.get("weather", {}), start, int(scn.get("hours", 12)))
     return dict(notes=notes, win=win, fuel=fuel, lc=lc, tan_slope=tan_slope, upslope=upslope, load=load, barrier=barrier,
-                treated=treated, burned_before=burned_before, ignitions=ignitions, weather=weather, start=start,
+                zone=zone, treated=treated, burned_before=burned_before, ignitions=ignitions, weather=weather, start=start,
                 population=layers["population"][sl], sl=sl)
 
 
-def summarise_core(res: dict, pop, built, cell_ha, hours: int, win: Window, reached_at, notes, step_min: int = 10) -> dict:
+def summarise_core(res: dict, pop, built, cell_ha, hours: int, win: Window, reached_at, notes, step_min: int = 10,
+                   zone=None, suppression=None) -> dict:
     """Time series and totals for any cell layout. cell_ha may be one number or one per cell;
-    reached_at(x, y) gives the time fire comes within ~150-200 m of a point (inf if never)."""
+    reached_at(x, y) gives the time fire comes within ~150-200 m of a point (inf if never).
+    zone: held backburn zones (backburn outside them counts as escaped); suppression: the spec used."""
     arr = np.ravel(res["arrival"])
     pop, built = np.ravel(pop), np.ravel(built)
     ha = np.broadcast_to(np.asarray(cell_ha, dtype=float), arr.shape).ravel()
@@ -288,6 +307,21 @@ def summarise_core(res: dict, pop, built, cell_ha, hours: int, win: Window, reac
             reached.append({"name": p["name"], "place": p["place"], "t_min": round(float(t), 1)})
     reached.sort(key=lambda d: d["t_min"])
     intens, flames = inten_all[burned], flame_all[burned]
+    zone_v = np.ravel(zone) if zone is not None else np.zeros(arr.shape)
+    escaped = (kind == KIND_BACKBURN) & (zone_v <= 0) & burned & bool((zone_v > 0).any())
+    last = float(arr[burned].max()) if burned.any() else 0.0
+    sup_on = bool(suppression and suppression.get("enabled"))
+    firefighting = None
+    if sup_on:
+        line = np.ravel(res["sup_line"]) > 0
+        firefighting = {
+            "hand_line_km": round(res["line_m"][0] / 1000, 2),
+            "dozer_line_km": round(res["line_m"][1] / 1000, 2),
+            "line_cells": int(line.sum()),
+            "line_crossed": int(res["line_breach_cells"]),
+            "line_held_attempts": int(res["line_held"]),
+            "breaks_held_by_crews": int(res["break_patrol_held"]),
+        }
     return {
         "notes": notes,
         "series": series,
@@ -302,7 +336,12 @@ def summarise_core(res: dict, pop, built, cell_ha, hours: int, win: Window, reac
             "max_flame_m": round(float(flames.max()), 1) if flames.size else 0,
             "spot_fires": res["n_spots"],
             "reached_domain_edge": res["edge_hit"],
+            "firebreak_breaches": int(res["breach_cells"]),
+            "backburn_escape_ha": round(float(ha[escaped].sum()), 1),
+            "last_spread_min": round(last, 1),
+            "stopped_spreading": bool(burned.any() and last < hours * 60 - 30),
         },
+        "firefighting": firefighting,
     }
 
 
@@ -317,7 +356,7 @@ def summarise(res: dict, inp: dict, hours: int, step_min: int = 10) -> dict:
         return float(np.min(a[max(r - 2, 0): r + 3, max(c - 2, 0): c + 3]))
 
     return summarise_core(res, inp["population"], inp["lc"] == 50, (win.transform.a ** 2) / 1e4, hours, win,
-                          reached_at, inp["notes"], step_min)
+                          reached_at, inp["notes"], step_min, zone=inp["zone"], suppression=inp.get("suppression"))
 
 
 def run(scn: dict) -> tuple[dict, dict, dict]:
@@ -327,12 +366,13 @@ def run(scn: dict) -> tuple[dict, dict, dict]:
 
         return hexgrid.run(scn)
     inp = build_inputs(scn)
+    inp["suppression"] = scn.get("suppression")
     hours = int(scn.get("hours", 12))
     res = spread(inp["fuel"], inp["tan_slope"], inp["upslope"], fuel_table(), inp["ignitions"], inp["weather"],
-                 load_mult=inp["load"], depth_mult=inp["load"], barrier_w=inp["barrier"], t_max=hours * 60,
-                 ros_adj=float(scn.get("ros_adj", 1.0)), cell=inp["win"].transform.a,
+                 load_mult=inp["load"], depth_mult=inp["load"], barrier_w=inp["barrier"], zone_w=inp["zone"],
+                 t_max=hours * 60, ros_adj=float(scn.get("ros_adj", 1.0)), cell=inp["win"].transform.a,
                  spotting=bool(scn.get("spotting", True)), spot_rate=float(scn.get("spot_rate", 0.02)),
-                 seed=int(scn.get("seed", 1)), accel=accel_constant(scn))
+                 seed=int(scn.get("seed", 1)), accel=accel_constant(scn), suppression=scn.get("suppression"))
     return res, inp, summarise(res, inp, hours)
 
 

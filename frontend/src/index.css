@@ -360,3 +360,7 @@ details summary { cursor: pointer; }
 .ens-run .segmented button { padding: 0 8px; }
 .panel h3.sub { font-size: var(--cn-fs-body); font-weight: 600; margin: 18px 0 6px; }
 .panel.right.is-stale { opacity: 0.75; }
+
+/* "Did it hold?" outcome lists (single run and ensemble) */
+.outcome-list { margin: 4px 0 8px; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.outcome-list li { line-height: 1.45; }

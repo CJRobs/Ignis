@@ -10,7 +10,7 @@ export interface DecodedGrid {
   arrival: Float32Array // minutes; -1 = never burned
   intensity: Float32Array // kW/m at the flaming front
   kind: Uint8Array // 1 main fire, 2 backburn; +4 started as a spot fire
-  barrier: Uint8Array // bit 0 firebreak/control line, bit 1 prescribed-burn treated
+  barrier: Uint8Array // bit 0 firebreak, bit 1 prescribed-burn treated, bit 2 line built by crews
 }
 
 function decode(b64: string): ArrayBuffer {
@@ -53,6 +53,7 @@ export const SIM_COLORS = {
   saved: [92, 74, 62, 220], // burned in the baseline but not with the interventions ("spared")
   firebreak: [232, 230, 227, 230],
   treated: [77, 163, 255, 70],
+  crewLine: [205, 232, 255, 245], // pale blue: mitigation, kept apart from the saturated backburn blue
 } as const
 
 const burnedColor = (arrival: number, horizon?: number) =>
@@ -99,6 +100,7 @@ export function cellColor(arrival: number, intensity: number, kind: number, barr
     }
     return (kind & 3) === 2 ? SIM_COLORS.backburn : burnedColor(arrival, horizon)
   }
+  if (barrier & 4) return SIM_COLORS.crewLine
   if (baselineArrival >= 0 && baselineArrival <= t) return SIM_COLORS.saved
   if (barrier & 1) return SIM_COLORS.firebreak
   if (barrier & 2) return SIM_COLORS.treated
@@ -165,16 +167,38 @@ export function probColor(p: number): [number, number, number, number] | null {
   return (PROB_CLASSES.find((c) => p >= c.min) ?? PROB_CLASSES[5]).color
 }
 
-export interface ProbGrid { bounds: [number, number, number, number]; width: number; height: number; prob: Float32Array; t50: Float32Array }
+/**
+ * Change in burn probability made by the interventions (without minus with). Blue: less likely to
+ * burn (mitigation is the only use of blue); ember: more likely (a backburn, or an escape).
+ */
+export const DIFF_CLASSES = [
+  { min: 0.5, color: [77, 163, 255, 235], label: '50+ points less likely' },
+  { min: 0.2, color: [77, 163, 255, 170], label: '20–50 points less' },
+  { min: 0.05, color: [77, 163, 255, 95], label: '5–20 points less' },
+  { min: -0.05, color: [120, 120, 120, 70], label: 'about the same' },
+  { min: -Infinity, color: [255, 122, 61, 220], label: 'more likely to burn' },
+] as const
 
-export function decodeProb(g: NonNullable<EnsembleResponse['grid']>): ProbGrid {
-  return { bounds: g.bounds, width: g.width, height: g.height, prob: new Float32Array(decode(g.prob)), t50: new Float32Array(decode(g.t50)) }
+export function diffColor(p0: number, p: number): readonly number[] | null {
+  if (!(p0 > 0) && !(p > 0)) return null
+  const d = p0 - p
+  return (DIFF_CLASSES.find((c) => d >= c.min) ?? DIFF_CLASSES[4]).color
 }
 
-export function renderProb(g: ProbGrid): ImageData {
+export type ProbMode = 'with' | 'without' | 'diff'
+
+export interface ProbGrid { bounds: [number, number, number, number]; width: number; height: number; prob: Float32Array; t50: Float32Array; prob0: Float32Array | null }
+
+export function decodeProb(g: NonNullable<EnsembleResponse['grid']>): ProbGrid {
+  return { bounds: g.bounds, width: g.width, height: g.height, prob: new Float32Array(decode(g.prob)), t50: new Float32Array(decode(g.t50)),
+    prob0: g.prob0 ? new Float32Array(decode(g.prob0)) : null }
+}
+
+export function renderProb(g: ProbGrid, mode: ProbMode = 'with'): ImageData {
   const img = new ImageData(g.width, g.height)
+  const p0 = g.prob0
   for (let i = 0; i < g.prob.length; i++) {
-    const c = probColor(g.prob[i])
+    const c = mode === 'diff' && p0 ? diffColor(p0[i], g.prob[i]) : probColor(mode === 'without' && p0 ? p0[i] : g.prob[i])
     if (c) img.data.set(c, i * 4)
   }
   return img
@@ -189,7 +213,7 @@ export function probExtent(e: EnsembleResponse, minKm = 2): [LonLat, LonLat] | n
     const g = decodeProb(e.grid)
     let r0 = Infinity, r1 = -1, c0 = Infinity, c1 = -1
     for (let i = 0; i < g.prob.length; i++) {
-      if (g.prob[i] > 0) { const r = Math.floor(i / g.width), c = i % g.width; r0 = Math.min(r0, r); r1 = Math.max(r1, r); c0 = Math.min(c0, c); c1 = Math.max(c1, c) }
+      if (g.prob[i] > 0 || (g.prob0 && g.prob0[i] > 0)) { const r = Math.floor(i / g.width), c = i % g.width; r0 = Math.min(r0, r); r1 = Math.max(r1, r); c0 = Math.min(c0, c); c1 = Math.max(c1, c) }
     }
     if (r1 < 0) return null
     const [w, s, ea, n] = g.bounds

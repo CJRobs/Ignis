@@ -18,7 +18,7 @@ what each step can and cannot show.
 | [03-ml-model.md](03-ml-model.md) | The large-fire model: targets, baselines, CatBoost, validation, SHAP, the national risk layer | `ml/train.py`, `ml/risk.py` |
 | [04-fire-weather-index.md](04-fire-weather-index.md) | How the Canadian Fire Weather Index codes are computed from ERA5 | `pipeline/fwi.py`, `pipeline/weather.py` |
 | [05-spread-simulator.md](05-spread-simulator.md) | Fuel models, Rothermel physics, the spread engine on squares and hexagons, weather, spotting, burn-probability ensembles | `sim/fuels.py`, `sim/rothermel.py`, `sim/engine.py`, `sim/hexgrid.py`, `sim/scenario.py`, `sim/era5.py`, `sim/ensemble.py` |
-| [06-interventions-and-optimisation.md](06-interventions-and-optimisation.md) | Firebreaks, prescribed burns, backburns, the baseline comparison and the two searches | `sim/scenario.py`, `sim/engine.py`, `sim/optimise.py`, `backend/app/sim_api.py` |
+| [06-interventions-and-optimisation.md](06-interventions-and-optimisation.md) | Firebreaks (Wilson's breach model), prescribed burns, held backburns, firefighting (Alexander's limits, NWCG production rates), the baseline comparison, paired ensembles and the two searches | `sim/suppression.py`, `sim/scenario.py`, `sim/engine.py`, `sim/ensemble.py`, `sim/optimise.py`, `backend/app/sim_api.py` |
 | [07-validation.md](07-validation.md) | Replaying historical fires, ignition estimation, IoU and area ratio, reference shapes, calibration, and the burn-probability ensemble check | `validation/replay.py`, `validation/ensemble.py` |
 | [08-limitations-and-ethics.md](08-limitations-and-ethics.md) | All caveats in one place, and which claims the platform can and cannot support | all |
 | [09-reproducibility.md](09-reproducibility.md) | How to rebuild everything, the tests, where outputs land, other countries | `scripts/dev.sh`, `tests/` |
@@ -57,9 +57,10 @@ pipeline touches the internet.
 5. **Simulator** (`sim/`). Rothermel's surface fire model, with wind and slope, drives a
    minimum-travel-time spread engine on H3 hexagons (default) or 100 m squares. Fuel is assigned
    from land cover. Weather can be typed in (with a daily cycle) or loaded from hourly ERA5.
-   Firebreaks, prescribed burns and backburns change the inputs; every run with interventions is
-   compared with the same fire without them. Two searches rank firebreak positions and backburn
-   lighting times.
+   Firebreaks, prescribed burns, backburns and firefighting act on the spread, each by a published
+   rule; every run with them is compared with the same fire with nothing done, and an ensemble
+   repeats the comparison under uncertain weather. Two searches rank firebreak positions and
+   backburn lighting times.
 6. **Validation** (`validation/replay.py`). 173 EFFIS fires of 300 ha or more are replayed with
    their own hourly weather from an estimated ignition point, and compared with the mapped
    perimeter. A single spread-rate factor (0.5) is fitted on 2016-2022 and tested on 2023-2026. The

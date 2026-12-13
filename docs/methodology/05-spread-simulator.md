@@ -135,11 +135,14 @@ fireline intensity (which multiplies I_R by the rate) scales with its square.
 I = I_R × t_r × R with residence time t_r = 384 / σ minutes (Anderson 1969), converted to kW/m; flame
 length L = 0.0775 I^0.46 metres (Byram 1959).
 
-**Calibration factor.** The engine multiplies R_head by `ros_adj` before computing directional rates
-and intensity. The API default is the value fitted in validation, 0.5
-(`data/processed/validation/calibration.json`, read by `backend/app/sim_api.py`). Because it is
-applied before intensity is computed, it scales intensity and flame length too. It is a correction
-for everything the model leaves out, not physics (07-validation.md).
+**Calibration factor.** Travel times use the directional rate multiplied by `ros_adj`. The API
+default is the value fitted in validation, 0.5 (`data/processed/validation/calibration.json`, read by
+`backend/app/sim_api.py`). It is a correction for everything the model leaves out, not physics
+(07-validation.md), so it touches **only** how fast the fire travels. Intensity, flame length,
+spotting, firebreak breaching and the intensity firefighters face all use the uncalibrated
+Rothermel rate. Until December 2026 the factor was applied before intensity, which halved flame
+lengths, so no firebreak was ever crossed and spot fires almost never started (chapter 06,
+section 1). The stored ROS is the calibrated rate the fire travels at.
 
 ## 6. The spread engine
 
@@ -164,7 +167,11 @@ Details:
 - Distances are cell size × the move's length (100 m, 141 m or 224 m).
 - The rate over a move is the **source** cell's rate; the destination only needs to be burnable.
 - **Natural fuel gaps**: a diagonal or knight move is blocked if both cells it passes between are
-  non-burnable; a cardinal move needs only a burnable destination.
+  non-burnable, or already burned out by the other fire (a backburn strip); a cardinal move needs
+  only a burnable destination.
+- **Interventions and firefighting** add rules to each move: firebreak crossing with Wilson's (1988)
+  probability, backburn zones and escapes, and crew line building and holding. Chapter 06 describes
+  them. Every burning cell draws one seeded random number, used for all its crossing attempts.
 - There is no fixed time step. The run is event-driven, and the summary samples the arrival times
   every 10 minutes for the timeline charts.
 - The stored intensity is the head-fire intensity at each cell, whatever direction the fire arrived
@@ -201,8 +208,9 @@ How the engine applies it (`accel_frac`, `accel_arrival` in `sim/engine.py`):
   T that satisfies D(T − t0) − D(t − t0) = d / R(θ), the exact integral of eq. 70 along the move.
   It is solved by Newton's method from the right (D is convex and increasing, so this converges
   monotonically). Arrival is still monotonic in departure time, so the Dijkstra search stays valid.
-- The intensity, flame length and ROS stored for a cell, the firebreak breach test and the
-  spotting threshold all use R_eq · (1 − e^(−a·(t − t0))) at the moment the cell starts burning.
+- The intensity, flame length and ROS stored for a cell, the firebreak breach test, the spotting
+  threshold and the firefighting limits all use R_eq · (1 − e^(−a·(t − t0))) at the moment the cell
+  starts burning. The calibration factor multiplies only the travel times.
 - The same rate fraction applies to head, flank and back, as in the FBP System.
 - Scenario runs (`acceleration: true`, the default; Simulator: "Build-up from ignition") use it.
   `engine.spread` defaults to `accel=0` (equilibrium from the first minute), which the physics
@@ -286,14 +294,17 @@ start date) in the window. For a cell last burned t years ago, load and bed dept
   f(t) = 1 − (1 − f₀) e^(−t/τ)
 
 with residual f₀ = 0.10 after a wildfire. Where fires overlap, the most recent one sets t. Recovery
-times τ (years, assumed values, `REGROWTH_TAU_YEARS`):
+times τ (years, `REGROWTH_TAU_YEARS`):
 
 | Model | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| τ (years) | 0.4 | 1.5 | 0.4 | 3.0 | 2.5 | 3.0 | 2.5 | 2.0 | 2.0 | 2.5 |
+| τ (years) | 0.4 | 1.5 | 0.4 | 2.5 | 2.2 | 2.2 | 2.2 | 2.0 | 2.0 | 2.5 |
 
-So grass is back to about 93% after one year, shrub (model 6) to about 36% after one year and 67%
-after three, and litter (model 9) to about 45% after one year (computed from the formula). These τ values are assumptions, not fitted.
+So grass is back to about 93% after one year, shrub (model 6) to about 43% after one year and 77%
+after three, and litter (model 9) to about 45% after one year (computed from the formula). The
+shrub values follow the Mediterranean evidence that a prescribed burn in shrubland stays effective
+for 2 to 4 years and barely beyond 5 (Fernandes and Botelho 2003; chapter 06, section 3). They were
+3.0 years until December 2026. The others are assumptions, not fitted.
 Validation excludes the replayed fire itself from this history.
 
 ## 8. Weather
@@ -328,7 +339,9 @@ In both modes wind is **uniform over the window**: there is no terrain steering 
 Optional (on by default in the Simulator, off in validation) and seeded, so the same seed gives the
 same result (`test_spotting_is_seeded`). It is a heuristic, not a validated ember transport model.
 
-When a cell burns with head-fire intensity above 1,000 kW/m and the wind is above 5 km/h:
+When a cell burns with head-fire intensity above 1,500 kW/m and the wind is above 5 km/h. That
+threshold is where significant spotting begins (Alexander 2001, after Taylor and Wendel 1964 and
+Hough and Albini 1978); it was 1,000 kW/m until December 2026.
 
 | Step | Rule |
 |---|---|
@@ -339,7 +352,8 @@ When a cell burns with head-fire intensity above 1,000 kW/m and the wind is abov
 | Ignition chance | 1 / (1 + e^(0.5 (1-h moisture % − 8))): 50% at 8% moisture, lower when wetter |
 | Timing | The spot fire starts 5 minutes after the source cell ignites |
 
-Spot fires can land beyond a firebreak; that is how embers breach breaks in the model.
+Spot fires can land beyond a firebreak or a crew-built line; that is how embers breach them in the
+model. The random draws come from the same seeded generator as breaching.
 
 ## 10. What a run reports
 
@@ -373,7 +387,8 @@ Also: `test_acceleration_follows_fbp_equations` and
 ## 12. Not modelled
 
 Crown fire; fire-atmosphere coupling and pyroconvection; terrain-channelled wind (wind is uniform);
-suppression of any kind (crews, aircraft, engines); fuel moisture from soil and drought beyond the
+the tactics of suppression (firefighting is modelled only as line built and held within published
+limits, chapter 06); fuel moisture from soil and drought beyond the
 hourly weather (the FWI codes are not used); real fuel structure; spatial variation of weather
 within the window. On squares, firebreaks are drawn at 100 m resolution.
 
@@ -386,8 +401,8 @@ within the window. On squares, firebreaks are drawn at 100 m resolution.
 5. Fuel recovery times τ and residuals (0.10 wildfire, 0.30 prescribed burn) are assumed.
 6. Spotting parameters are heuristic.
 7. Spread rate between cells uses the source cell only.
-8. One calibration factor (0.5), fitted on squares with spotting off, is also used on hexagons and
-   with spotting on.
+8. One calibration factor (0.5), fitted on squares with spotting off, is also used on hexagons,
+   with spotting on and with firefighting on. It slows travel only.
 9. Point-ignition build-up uses the FBP open-fuel constant a = 0.115/min for every fuel; backburns
    start at equilibrium.
 
@@ -409,7 +424,7 @@ applied to one scenario rather than a season, and the input-uncertainty ensemble
 | Relative humidity | × exp(N(0, 0.15)), clipped to 3–100% | Sets dead fuel moisture |
 | Spread factor | × 10^N(0, σ), σ = 0.31 | Sized from the replay validation, below |
 | Ignition point | uniform within 250 m | Origins of mapped fires are unknown |
-| Spotting | seed = scenario seed + 1000 × member | Spot fires are stochastic |
+| Spotting and breaching | seed = scenario seed + 1000 × member | Spot fires and crossings are stochastic |
 
 All members share one domain (pinned to the scenario's ignition centre), so their cells line up.
 The draws are made by Latin hypercube sampling (McKay et al. 1979): each input's range is cut into
@@ -418,14 +433,19 @@ random. Every ensemble then has balanced inputs. With plain random draws a 30-me
 easily have a median spread factor 30% off, which moves every result with it; an early version of
 the validation hit exactly that (chapter 07).
 
-**Sizing the spread-factor term.** Burned area grows roughly as factor^k, with k = 1.71 read off
+**Sizing the spread-factor term.** Burned area grows roughly as factor^k, with k = 1.73 read off
 the calibration curve (chapter 07). The robust spread (1.4826 × MAD) of log₁₀(simulated ÷ observed
 area) over the replays at the calibrated factor, divided by k, is the factor spread that alone would
 reproduce the observed area errors: σ = 0.31. A multiplier on σ was tried on 2016–2022, aiming for
 80% of mapped areas inside the ensemble's 10th–90th percentile range: 0.5 covered 57%, 0.75 70%,
 **1.0 82%**, 1.25 90%, 1.5 96%. So the factor carries exactly the measured spread, and the wind and
-humidity terms add shape rather than much extra range. On the held-out 2023–2026 fires, 1.0 covered
-85%. Chapter 07 has the full scores.
+humidity terms add shape rather than much extra range. On the held-out 2023–2026 fires, 1.0 covers
+84%. Chapter 07 has the full scores.
+
+**Paired runs.** When the scenario has interventions or firefighting, each member is also run with
+nothing done, with the same draws. The ensemble then reports burn probability with and without the
+actions, the change between them, the paired area saved, and how often each action failed
+(chapter 06, section 8).
 
 **Outputs.** Per cell: the share of members that burned it, and the time by which half of them had
 (the median arrival, missing if fewer than half burned it). Per run: burned area, edge contact and

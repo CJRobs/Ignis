@@ -12,8 +12,9 @@ the 6 adjacent cells, the 6 off-axis ring-2 cells and the 12 off-axis ring-3 cel
 are about 140 m apart at resolution 10.
 
 Firebreaks on hexagons: a cell touched by the line becomes a break. Fire can jump a break one cell
-thick when flames are longer than its cleared width, using the straight two-cell moves kept for that
-purpose only (the square grid allows thicker jumps). Ring-3 moves never cross a break.
+thick, with Wilson's (1988) breach probability for its cleared width, using the straight two-cell
+moves kept for that purpose only (the square grid allows thicker jumps). Ring-3 moves never cross a
+break. Crew-built line is charged at the square root of a cell's area per cell (about 120 m).
 """
 from __future__ import annotations
 
@@ -22,10 +23,10 @@ import math
 
 import h3
 import numpy as np
-from shapely.geometry import LineString, Point, Polygon
+from shapely.geometry import LineString
 
 from sim import scenario as sc
-from sim.engine import KIND_BACKBURN, KIND_MAIN, _spread_graph
+from sim.engine import KIND_BACKBURN, spread_graph
 from sim.fuels import fuel_table
 
 RES = 10
@@ -169,6 +170,7 @@ def build_hex_inputs(scn: dict):
     # WorldPop is people per 100 m cell; scale to the hexagon's area.
     pop = sq["population"][r, q] * (m["area_m2"] / (win.transform.a ** 2))
     barrier = np.zeros(len(fuel))
+    zone = np.zeros(len(fuel))
     treated = np.zeros(len(fuel), dtype=bool)
     ign_i, ign_t, ign_k = [], [], []
     for rr, cc, t, k in sq["ignitions"]:
@@ -194,34 +196,25 @@ def build_hex_inputs(scn: dict):
             for j in _cells_along(line, m["index"]):
                 ign_i.append(j); ign_t.append(float(iv.get("start_min", 60))); ign_k.append(KIND_BACKBURN)
             cw = float(iv.get("control_width_m", 8))
-            if cw > 0:
-                off = 120.0  # about two hexagon widths, on the side away from the fire
-                left, right = line.offset_curve(off), line.offset_curve(-off)
-                away = left if left.distance(Point(fx, fy)) > right.distance(Point(fx, fy)) else right
-                for j in _cells_along(away, m["index"]):
-                    barrier[j] = max(barrier[j], cw)
+            if cw > 0:  # held zone between the line and the fire (sim/scenario.backburn_zone)
+                poly = sc.backburn_zone(line, (fx, fy), 120.0)
+                idx = [m["index"][c] for c in h3.geo_to_cells(sc.geojson_lonlat(poly), RES) if c in m["index"]]
+                idx += list(_cells_along(line, m["index"]))
+                zone[idx] = np.maximum(zone[idx], cw)
     return dict(sq=sq, m=m, fuel=fuel, load=load, tan_slope=tan_slope, upslope=upslope, lc=lc, pop=pop,
-                barrier=barrier, treated=treated, ign=(np.array(ign_i, dtype=np.int64), np.array(ign_t, dtype=np.float64),
+                barrier=barrier, zone=zone, treated=treated, suppression=scn.get("suppression"), ign=(np.array(ign_i, dtype=np.int64), np.array(ign_t, dtype=np.float64),
                                                       np.array(ign_k, dtype=np.int64)))
 
 
 def run(scn: dict):
     hx = build_hex_inputs(scn)
-    m, w = hx["m"], hx["sq"]["weather"]
+    m = hx["m"]
     hours = int(scn.get("hours", 12))
-    out = _spread_graph(
-        hx["fuel"], hx["tan_slope"], hx["upslope"], hx["load"], hx["barrier"], fuel_table(),
-        m["nbr"], m["dist"], m["az"], m["via"], *hx["ign"],
-        np.asarray(w["wind_kmh"], float), np.asarray(w["wind_from_deg"], float), np.asarray(w["m1"], float),
-        np.asarray(w["m10"], float), np.asarray(w["m100"], float), float(w["mlive"]),
-        float(hours * 60), float(scn.get("ros_adj", 1.0)), bool(scn.get("spotting", True)),
-        float(scn.get("spot_rate", 0.02)), int(scn.get("seed", 1)),
-        m["cx"], m["cy"], m["lookup"], m["lx0"], m["ly0"], m["lres"], m["is_edge"],
-        sc.accel_constant(scn), K_LONG, K_JUMP,
-    )
-    arrival, intensity, flame, ros, kind, spot, n_spots, edge = out
-    res = {"arrival": arrival.astype(np.float32), "intensity": intensity, "flame": flame, "ros": ros,
-           "kind": kind, "spot": spot, "n_spots": int(n_spots), "edge_hit": bool(edge)}
+    res = spread_graph(m, hx["fuel"], hx["tan_slope"], hx["upslope"], hx["load"], hx["barrier"], hx["zone"], fuel_table(),
+                       hx["ign"], hx["sq"]["weather"], t_max=hours * 60, ros_adj=float(scn.get("ros_adj", 1.0)),
+                       spotting=bool(scn.get("spotting", True)), spot_rate=float(scn.get("spot_rate", 0.02)),
+                       seed=int(scn.get("seed", 1)), accel=sc.accel_constant(scn), k_long=K_LONG, k_jump=K_JUMP,
+                       suppression=scn.get("suppression"), line_len=np.sqrt(m["area_m2"]))
     summary = summarise(res, hx, hours)
     return res, hx, summary
 
@@ -237,14 +230,16 @@ def summarise(res, hx, hours):
         return float(min(t)) if t else math.inf
 
     built = hx["lc"] == 50
-    return sc.summarise_core(res, hx["pop"], built, m["area_m2"] / 1e4, hours, hx["sq"]["win"], reached, hx["sq"]["notes"])
+    return sc.summarise_core(res, hx["pop"], built, m["area_m2"] / 1e4, hours, hx["sq"]["win"], reached, hx["sq"]["notes"],
+                             zone=hx["zone"], suppression=hx.get("suppression"))
 
 
 def payload(res, hx) -> dict:
     """Only cells that burned or carry an intervention: what the map needs to draw."""
     m = hx["m"]
     burned = np.isfinite(res["arrival"])
-    keep = np.nonzero(burned | (hx["barrier"] > 0) | hx["treated"])[0]
+    line = res["sup_line"] > 0
+    keep = np.nonzero(burned | (hx["barrier"] > 0) | hx["treated"] | line)[0]
     kind = res["kind"].astype(np.uint8)
     kind[res["spot"]] |= 4
     return {
@@ -253,5 +248,7 @@ def payload(res, hx) -> dict:
         "arrival": np.where(burned[keep], res["arrival"][keep], -1).round(2).tolist(),
         "intensity": res["intensity"][keep].round(0).tolist(),
         "kind": kind[keep].tolist(),
-        "barrier": ((hx["barrier"][keep] > 0).astype(np.uint8) | (hx["treated"][keep].astype(np.uint8) << 1)).tolist(),
+        # bit 0 firebreak, bit 1 prescribed burn, bit 2 crew-built line
+        "barrier": ((hx["barrier"][keep] > 0).astype(np.uint8) | (hx["treated"][keep].astype(np.uint8) << 1)
+                    | (line[keep].astype(np.uint8) << 2)).tolist(),
     }

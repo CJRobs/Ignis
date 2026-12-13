@@ -16,7 +16,13 @@ ensemble's inputs are balanced around their central values):
   spread factor   x 10^N(0, s)        s from this platform's own replay validation: the spread of the
                                      simulated/observed area ratio, converted to a rate factor (0.31).
   ignition point  within 250 m        Mapped fires rarely have a known origin.
-  spotting seed   member number       Spot fires are stochastic.
+  spotting seed   member number       Spot fires and firebreak breaching are stochastic.
+
+Paired comparison: when the scenario has interventions or firefighting, every member is also run
+without them, with the same draws. The difference between the two runs of a member is the effect of
+the interventions under that member's weather; across members it gives the chance that a break
+holds, how often a backburn escapes and the spread of the area saved, instead of one number from
+one run. Pairing removes the weather noise from the comparison (common random numbers).
 
 References
   McKay, M.D., Beckman, R.J., Conover, W.J. (1979). A comparison of three methods for selecting values
@@ -125,44 +131,85 @@ def _perturb(scn: dict, rng: np.random.Generator, k: int, sigma_ros: float, z: n
                     "ignition point": moved}
 
 
-def run(scn: dict, n: int = 30, seed: int = 0, sigma_scale: float | None = None) -> dict:
-    """Run n perturbed members. Returns counts, the median arrival and per-member summaries."""
+def has_actions(scn: dict) -> bool:
+    return bool(scn.get("interventions")) or bool((scn.get("suppression") or {}).get("enabled"))
+
+
+class _Acc:
+    """Running totals over members for one arm (as planned, or with nothing done)."""
+
+    def __init__(self):
+        self.count = None
+        self.arrivals, self.series, self.totals, self.ff = [], [], [], []
+        self.reached: dict[str, list[float]] = {}
+        self.places: dict[str, str] = {}
+
+    def add(self, res, summary):
+        a = np.ravel(res["arrival"]).astype(np.float32)
+        burned = np.isfinite(a)
+        self.count = burned.astype(np.int32) if self.count is None else self.count + burned
+        self.arrivals.append(np.where(burned, a, np.inf).astype(np.float32))
+        self.series.append(summary["series"]["burned_ha"])
+        self.totals.append(summary["totals"])
+        self.ff.append(summary.get("firefighting"))
+        for s in summary["settlements_reached"]:
+            self.reached.setdefault(s["name"], []).append(s["t_min"])
+            self.places[s["name"]] = s["place"]
+
+    def settlements(self, n):
+        return sorted(({"name": k, "place": self.places[k], "p": round(len(v) / n, 3), "t50_min": round(float(np.median(v)), 1)}
+                       for k, v in self.reached.items()), key=lambda s: (-s["p"], s["t50_min"]))
+
+
+def _q(v) -> dict:
+    v = np.asarray(v, float)
+    return {q: round(float(np.percentile(v, p)), 1) for q, p in (("p10", 10), ("p50", 50), ("p90", 90))} | {
+        "mean": round(float(v.mean()), 1), "min": round(float(v.min()), 1), "max": round(float(v.max()), 1)}
+
+
+def run(scn: dict, n: int = 30, seed: int = 0, sigma_scale: float | None = None, paired: bool | None = None,
+        baseline_ros_adj: float | None = None) -> dict:
+    """Run n perturbed members. Returns counts, the median arrival and per-member summaries.
+
+    paired (default: when the scenario has interventions or firefighting) also runs every member
+    with nothing done, using baseline_ros_adj (default: the scenario's own) as its spread factor.
+    """
     rng = np.random.default_rng(seed)
     sigma = ros_sigma(sigma_scale)
+    paired = has_actions(scn) if paired is None else paired
     # Pin the domain to the original ignitions so every member uses the same cells.
     centre = scn.get("centre_lonlat")
     if not centre:
         xs = [sc.TO_METRIC.transform(p["lon"], p["lat"]) for p in scn["ignitions"]]
         centre = list(sc.TO_WGS84.transform(float(np.mean([p[0] for p in xs])), float(np.mean([p[1] for p in xs]))))
     base = {**scn, "centre_lonlat": list(centre)}
-    count = None
-    arrivals = []
+    ros0 = float(scn.get("ros_adj", 1.0))
+    ros_base = float(baseline_ros_adj) if baseline_ros_adj is not None else ros0
+    acc, acc0 = _Acc(), _Acc()
     members = []
-    series = []
-    reached: dict[str, list[float]] = {}
-    places: dict[str, str] = {}
     inp = None
     z = latin_hypercube(n, 5, rng)
     z[:, 4] = st.norm.cdf(z[:, 4])  # the ignition radius uses a stratified uniform draw
     for k in range(n):
         member, params = _perturb(base, rng, k, sigma, z[k])
         res, inp, summary = sc.run(member)
-        a = np.ravel(res["arrival"]).astype(np.float32)
-        burned = np.isfinite(a)
-        count = burned.astype(np.int32) if count is None else count + burned
-        arrivals.append(np.where(burned, a, np.inf).astype(np.float32))
+        acc.add(res, summary)
         tot = summary["totals"]
-        members.append({**{f: round(v, 3) for f, v in params.items()}, "burned_ha": tot["burned_ha"],
-                        "edge": tot["reached_domain_edge"], "spots": tot["spot_fires"]})
-        series.append(summary["series"]["burned_ha"])
-        for s in summary["settlements_reached"]:
-            reached.setdefault(s["name"], []).append(s["t_min"])
-            places[s["name"]] = s["place"]
-    stack = np.stack(arrivals)
+        row = {**{f: round(v, 3) for f, v in params.items()}, "burned_ha": tot["burned_ha"],
+               "edge": tot["reached_domain_edge"], "spots": tot["spot_fires"]}
+        if paired:
+            f_ros = params["spread factor"]
+            nothing = {**member, "interventions": [], "suppression": {"enabled": False}, "ros_adj": ros_base * f_ros}
+            res0, _, summary0 = sc.run(nothing)
+            acc0.add(res0, summary0)
+            row["baseline_ha"] = summary0["totals"]["burned_ha"]
+        members.append(row)
+    stack = np.stack(acc.arrivals)
     half = math.ceil(n / 2) - 1
     t50 = np.partition(stack, half, axis=0)[half]  # time by which half the members had burned the cell
     area = np.array([m["burned_ha"] for m in members])
-    ser = np.array(series)
+    ser = np.array(acc.series)
+    count = acc.count
     sens = []
     for f in FACTORS:
         v = np.array([m[f] for m in members])
@@ -178,9 +225,61 @@ def run(scn: dict, n: int = 30, seed: int = 0, sigma_scale: float | None = None)
         | {"mean": round(float(area.mean()), 1), "min": round(float(area.min()), 1), "max": round(float(area.max()), 1)},
         "series": {"t_min": [], "p10": np.percentile(ser, 10, axis=0).round(1).tolist(),
                    "p50": np.percentile(ser, 50, axis=0).round(1).tolist(), "p90": np.percentile(ser, 90, axis=0).round(1).tolist()},
-        "settlements": sorted(({"name": k, "place": places[k], "p": round(len(v) / n, 3), "t50_min": round(float(np.median(v)), 1)}
-                               for k, v in reached.items()), key=lambda s: (-s["p"], s["t50_min"])),
+        "settlements": acc.settlements(n),
         "sensitivity": sens,
         "perturbations": {"wind_speed_sigma_log": WIND_SIGMA, "wind_dir_sd_deg": DIR_SD_DEG, "rh_sigma_log": RH_SIGMA,
                           "spread_factor_sigma_log10": round(sigma, 3), "ignition_radius_m": IGNITION_RADIUS_M},
+        "outcomes": _outcomes(scn, acc, n),
+        **(_comparison(acc, acc0, members, n) if paired else {}),
+    }
+
+
+def _outcomes(scn: dict, acc: _Acc, n: int) -> dict:
+    """How often each kind of action worked across the members."""
+    ivs = scn.get("interventions", [])
+    t = acc.totals
+    out = {"stopped_spreading": round(sum(x["stopped_spreading"] for x in t) / n, 3)}
+    if any(iv["type"] == "firebreak" for iv in ivs):
+        out["firebreak_breached"] = round(sum(x["firebreak_breaches"] > 0 for x in t) / n, 3)
+    if any(iv["type"] == "backburn" for iv in ivs):
+        esc = [x["backburn_escape_ha"] for x in t]
+        out["backburn_escaped"] = round(sum(e > 0 for e in esc) / n, 3)
+        out["backburn_escape_ha_p50"] = round(float(np.median(esc)), 1)
+    ff = [f for f in acc.ff if f]
+    if ff:
+        out["line_km_p50"] = round(float(np.median([f["hand_line_km"] + f["dozer_line_km"] for f in ff])), 2)
+        out["line_crossed"] = round(sum(f["line_crossed"] > 0 for f in ff) / n, 3)
+    return out
+
+
+def _comparison(acc: _Acc, acc0: _Acc, members: list[dict], n: int) -> dict:
+    """Paired effect of the interventions: member by member, same weather and seed."""
+    a1 = np.array([m["burned_ha"] for m in members], float)
+    a0 = np.array([m["baseline_ha"] for m in members], float)
+    saved = a0 - a1
+    pct = np.where(a0 > 0, saved / np.maximum(a0, 1e-9) * 100, 0.0)
+    ser0 = np.array(acc0.series)
+    with_s = {s["name"]: s for s in acc.settlements(n)}
+    without = acc0.settlements(n)
+    names = {s["name"] for s in without} | set(with_s)
+    s0 = {s["name"]: s for s in without}
+    settle = sorted(({"name": k, "place": (s0.get(k) or with_s.get(k))["place"],
+                      "p_without": s0[k]["p"] if k in s0 else 0.0, "p_with": with_s[k]["p"] if k in with_s else 0.0}
+                     for k in names), key=lambda s: (-s["p_without"], -s["p_with"]))
+    return {
+        "count_baseline": acc0.count,
+        "baseline": {
+            "area_ha": _q(a0),
+            "series": {"p10": np.percentile(ser0, 10, axis=0).round(1).tolist(),
+                       "p50": np.percentile(ser0, 50, axis=0).round(1).tolist(),
+                       "p90": np.percentile(ser0, 90, axis=0).round(1).tolist()},
+            "stopped_spreading": round(sum(x["stopped_spreading"] for x in acc0.totals) / n, 3),
+        },
+        "comparison": {
+            "saved_ha": _q(saved),
+            "saved_pct": _q(pct),
+            "share_better": round(float((saved > 0.5).mean()), 3),
+            "share_worse": round(float((saved < -0.5).mean()), 3),
+            "settlements": settle,
+        },
     }

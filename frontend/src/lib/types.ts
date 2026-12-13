@@ -155,6 +155,15 @@ export interface ScenarioSpec {
   exclude_fire_ids?: string[]
   grid?: 'hex' | 'square'
   acceleration?: boolean // point-source build-up to full spread rate (McAlpine & Wakimoto 1991)
+  suppression?: Suppression
+}
+
+/** Firefighting resources (sim/suppression.py). */
+export interface Suppression {
+  enabled: boolean
+  hand_crews: number; crew_arrival_min: number
+  dozers: number; dozer_arrival_min: number
+  aircraft: boolean; aircraft_arrival_min: number
 }
 
 export interface SimSeries {
@@ -168,7 +177,12 @@ export interface SimSummary {
   totals: {
     burned_ha: number; backburn_ha: number; population_in_burned_cells: number; built_up_ha_burned: number
     max_ros_m_min: number; p90_intensity_kw_m: number; max_flame_m: number; spot_fires: number; reached_domain_edge: boolean
+    firebreak_breaches: number; backburn_escape_ha: number; last_spread_min: number; stopped_spreading: boolean
   }
+  firefighting: {
+    hand_line_km: number; dozer_line_km: number; line_cells: number; line_crossed: number
+    line_held_attempts: number; breaks_held_by_crews: number
+  } | null
 }
 export interface SimGrid {
   bounds: [number, number, number, number]; width: number; height: number
@@ -290,14 +304,23 @@ export interface EnsembleValidation {
 /** Burn-probability ensemble: one scenario run n times with its inputs drawn from their uncertainty. */
 export interface EnsembleResponse {
   n: number
-  members: { 'wind speed': number; 'wind direction': number; humidity: number; 'spread factor': number; 'ignition point': number; burned_ha: number; edge: boolean; spots: number }[]
+  members: { 'wind speed': number; 'wind direction': number; humidity: number; 'spread factor': number; 'ignition point': number; burned_ha: number; edge: boolean; spots: number; baseline_ha?: number }[]
   area_ha: { p10: number; p50: number; p90: number; mean: number; min: number; max: number }
   series: { t_min: number[]; p10: number[]; p50: number[]; p90: number[] }
   settlements: { name: string; place: string; p: number; t50_min: number }[]
   sensitivity: { factor: string; rho: number | null }[]
   perturbations: { wind_speed_sigma_log: number; wind_dir_sd_deg: number; rh_sigma_log: number; spread_factor_sigma_log10: number; ignition_radius_m: number }
-  hex?: { h3_res: number; cells: string[]; p: number[]; t50: number[] }
-  grid?: { bounds: [number, number, number, number]; width: number; height: number; prob: string; t50: string }
+  hex?: { h3_res: number; cells: string[]; p: number[]; t50: number[]; p0?: number[] }
+  grid?: { bounds: [number, number, number, number]; width: number; height: number; prob: string; t50: string; prob0?: string }
+  outcomes: {
+    stopped_spreading: number; firebreak_breached?: number; backburn_escaped?: number; backburn_escape_ha_p50?: number
+    line_km_p50?: number; line_crossed?: number
+  }
+  baseline?: { area_ha: EnsembleResponse['area_ha']; series: { p10: number[]; p50: number[]; p90: number[] }; stopped_spreading: number }
+  comparison?: {
+    saved_ha: EnsembleResponse['area_ha']; saved_pct: EnsembleResponse['area_ha']; share_better: number; share_worse: number
+    settlements: { name: string; place: string; p_without: number; p_with: number }[]
+  }
   validation?: { n_members: number; test?: EnsembleValidation; all?: EnsembleValidation }
   ros_adj: number
   grid_type: 'hex' | 'square'

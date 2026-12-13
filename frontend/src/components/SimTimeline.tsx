@@ -120,7 +120,7 @@ export function SimTimeline({ minutes, t, setT, start, burned, label, autoplay }
         <div className="tl-readout">
           <span className="tl-date">{clock.rel}</span>
           <span className="muted">{clock.abs}{clock.day ? ` (day ${clock.day + 1})` : ''} · burned {fmtHa(burned.scenario[idx] ?? 0)}
-            {burned.baseline ? ` · without interventions ${fmtHa(burned.baseline[idx] ?? 0)}` : ''}
+            {burned.baseline ? ` · with nothing done ${fmtHa(burned.baseline[idx] ?? 0)}` : ''}
             {' · '}{fmtRate(rate)}{t < minutes ? ` · ${fmtWall((minutes - t) / rate)} left` : ''}</span>
         </div>
       </div>

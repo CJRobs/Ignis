@@ -71,24 +71,26 @@ terrain and fuel are adding nothing to shape with the current inputs.
 A single factor `ros_adj` is chosen on the 2016-2022 fires: the value whose median fixed-duration area
 ratio is closest to 1 on a log scale. The fixed-duration runs use the point-ignition build-up the
 Simulator uses (`accel` = 0.115/min, chapter 05 section 6; recorded in `calibration.json` as
-`acceleration`). From `calibration.json` (n = 82, default fuel mapping; rebuilt 2026-12-12):
+`acceleration`). From `calibration.json` (n = 82, default fuel mapping; rebuilt 2026-12-13 with the
+shrub recovery times of chapter 05, section 7):
 
 | ros_adj | 0.15 | 0.25 | 0.35 | **0.5** | 0.7 | 1.0 |
 |---|---|---|---|---|---|---|
-| Median area ratio | 0.158 | 0.417 | 0.667 | **1.264** | 2.067 | 4.429 |
-| Median \|log₁₀ ratio\| | 0.803 | 0.403 | 0.328 | **0.404** | 0.512 | 0.682 |
-| Median IoU | 0.090 | 0.181 | 0.239 | **0.233** | 0.234 | 0.164 |
+| Median area ratio | 0.158 | 0.417 | 0.677 | **1.295** | 2.195 | 4.439 |
+| Median \|log₁₀ ratio\| | 0.803 | 0.403 | 0.328 | **0.405** | 0.511 | 0.683 |
+| Median IoU | 0.090 | 0.186 | 0.239 | **0.233** | 0.234 | 0.165 |
 | Share of fires with IoU > 0.3 | 0.110 | 0.220 | 0.317 | **0.378** | 0.293 | 0.207 |
 
-The chosen factor is **0.5** (|log₁₀ 1.264| = 0.102 beats |log₁₀ 0.667| = 0.176). The Simulator
-uses it by default. Before the build-up was added the same rule also chose 0.5 (area ratio 1.247).
+The chosen factor is **0.5** (|log₁₀ 1.295| = 0.112 beats |log₁₀ 0.677| = 0.169). The Simulator
+uses it by default. Before the build-up was added the same rule also chose 0.5 (area ratio 1.247),
+and with the earlier, slower shrub recovery it gave 1.264.
 
 Uncalibrated Rothermel spread (factor 1.0) burns about 4.4 times the mapped area at the EFFIS
 duration. That is expected: real fires were fought, and the durations are lower bounds. The factor
 absorbs suppression, fuel-map error and everything else the model leaves out. It is a correction
 factor, not a physical constant.
 
-Note that 0.35 has a smaller typical error per fire (median |log₁₀ ratio| 0.328 against 0.404) and
+Note that 0.35 has a smaller typical error per fire (median |log₁₀ ratio| 0.328 against 0.405) and
 a similar median IoU. The rule chosen targets an unbiased median area, not the smallest per-fire
 error; the two criteria would pick different factors.
 
@@ -98,35 +100,35 @@ error; the two criteria would pick different factors.
 
 | Measure | Value |
 |---|---|
-| Median area ratio | 1.020 |
-| Median \|log₁₀ ratio\| | 0.366 (a typical error of a factor of 2.3) |
-| Median IoU | 0.221 |
+| Median area ratio | 1.037 |
+| Median \|log₁₀ ratio\| | 0.365 (a typical error of a factor of 2.3) |
+| Median IoU | 0.222 |
 | Share with IoU > 0.3 | 0.319 |
 
 The median area ratio near 1 on new years means the calibration transfers. The typical error for an
 individual fire remains about a factor of two either way.
 
-**Calibration period at the chosen factor** (n = 82): median ratio 1.264, median |log₁₀ ratio|
-0.404, median IoU 0.233, 37.8% above 0.3.
+**Calibration period at the chosen factor** (n = 82): median ratio 1.295, median |log₁₀ ratio|
+0.405, median IoU 0.233, 37.8% above 0.3.
 
-**Shape test** (matched area, `matched_area`): 169 of 173 fires; 4 never reached the observed size.
+**Shape test** (matched area, `matched_area`): 170 of 173 fires; 3 never reached the observed size.
 This test runs at the equilibrium rate (speed does not matter when area is matched), so it is
 unchanged by the build-up.
 
 | Model, same estimated ignition | Median IoU |
 |---|---|
 | Circle | 0.213 |
-| Wind ellipse (LB 2.5) | **0.396** |
-| Simulator (Rothermel, terrain, fuel, hourly wind) | 0.363 |
+| Wind ellipse (LB 2.5) | **0.398** |
+| Simulator (Rothermel, terrain, fuel, hourly wind) | 0.361 |
 
-The simulator beats the circle in 86.4% of fires but beats the wind ellipse in only 47.3%.
+The simulator beats the circle in 85.9% of fires but beats the wind ellipse in only 47.1%.
 
 **Fuel assumption test** (all 173 fires at `ros_adj` 0.5, `fuel_mapping_alt`):
 
 | Mapping | Median area ratio | Median \|log₁₀ ratio\| | Median IoU | IoU > 0.3 |
 |---|---|---|---|---|
-| Default (shrub as model 6) | 1.156 | 0.381 | 0.227 | 0.347 |
-| Alternative (shrub as model 4, chaparral) | 1.395 | 0.415 | 0.234 | 0.347 |
+| Default (shrub as model 6) | 1.136 | 0.376 | 0.227 | 0.347 |
+| Alternative (shrub as model 4, chaparral) | 1.441 | 0.415 | 0.231 | 0.353 |
 
 Switching shrubland to chaparral barely changes overlap and raises the area ratio. The data do not
 support switching; WorldCover labels too little shrubland for the choice to matter much.
@@ -149,15 +151,15 @@ section 14). Each fire has its own random seed. Results (`ensemble.json` → `tr
 
 | Measure | 2016–2022 (n = 82) | 2023–2026 (n = 91) |
 |---|---|---|
-| Inside the 10th–90th percentile range | 0.817 | 0.846 |
-| Above the 90th percentile | 0.098 | 0.099 |
-| Below the 10th percentile | 0.085 | 0.055 |
-| Rank histogram, five bins from below all members to above all | 13, 21, 22, 10, 16 | 8, 21, 30, 13, 19 |
-| Median Brier score, burn probability | 0.057 | 0.058 |
-| Median Brier score, single run | 0.070 | 0.073 |
-| Share of fires where the burn-probability map scores better | 0.915 | 0.868 |
-| Median IoU, cells burned in half the members or more | 0.252 | 0.211 |
-| Median IoU, single run | 0.233 | 0.221 |
+| Inside the 10th–90th percentile range | 0.841 | 0.835 |
+| Above the 90th percentile | 0.085 | 0.110 |
+| Below the 10th percentile | 0.073 | 0.055 |
+| Rank histogram, five bins from below all members to above all | 13, 20, 22, 9, 18 | 8, 21, 31, 12, 19 |
+| Median Brier score, burn probability | 0.058 | 0.058 |
+| Median Brier score, single run | 0.072 | 0.080 |
+| Share of fires where the burn-probability map scores better | 0.915 | 0.890 |
+| Median IoU, cells burned in half the members or more | 0.256 | 0.212 |
+| Median IoU, single run | 0.233 | 0.222 |
 
 Reliability, all 173 fires:
 
@@ -166,13 +168,32 @@ Reliability, all 173 fires:
 | Share inside the perimeter | 0.02 | 0.04 | 0.09 | 0.14 | 0.18 | 0.24 | 0.31 | 0.37 | 0.45 | 0.60 |
 
 What this shows. The range is honest: coverage transfers to new years, the misses fall on both
-sides, and the ensemble median area matches the mapped area (median ratio 1.03 on 2023–2026). The
+sides, and the ensemble median area matches the mapped area (median ratio 1.04 on 2023–2026). The
 burn-probability map beats the single run's Brier score on nearly nine fires in ten. The
 probabilities rank cells well but overstate in absolute terms, because the area is right more often
 than the place: the shape test above shows the simulator's limited skill on direction. Read a cell
 at 50% as "among the likelier half of the footprint", not as an even chance. Six of the eight
 largest fires fall inside the range; EFFIS-277838 and EFFIS-51780 do not, because the simulated
-fire stalls in every run (single runs 289 and 279 ha against 10,565 and 4,408 ha mapped).
+fire stalls in every run (single runs 285 and 279 ha against 10,565 and 4,408 ha mapped).
+
+## Firefighting against past fires (`replays.json` → `suppression_check`)
+
+The replays are repeated with the firefighting model on (chapter 06, section 5), using the assumed
+typical response: two 20-person hand crews at 45 minutes, one dozer at 90, no aircraft. Median
+simulated ÷ mapped area, all 173 fires:
+
+| Spread factor | 0.35 | **0.5** | 0.7 | 1.0 | 1.4 |
+|---|---|---|---|---|---|
+| Median area ratio, with firefighting | 0.044 | **0.053** | 0.070 | 0.118 | 0.355 |
+| Median IoU, with firefighting | 0.025 | **0.030** | 0.040 | 0.058 | 0.094 |
+
+At the calibrated factor the modelled response holds these fires to about 5% of what they really
+burned. No factor is fitted from this. Every fire here is 300 ha or more, so every one escaped
+initial attack, and the fires crews did contain are missing from the sample; the record also does
+not say which resources reached each fire. Either the real response was smaller or later, or the
+published production rates and holding limits (NWCG 2021; Alexander 2001) are optimistic for
+Albanian terrain and access. The Simulator therefore keeps one spread factor and labels firefighting
+results as optimistic.
 
 The per-fire sensitivity (Spearman correlation of each perturbation with burned area, median over
 fires) is spread factor 0.92, humidity −0.29, wind speed 0.14, ignition point −0.01, wind direction

@@ -17,7 +17,7 @@ Code: all modules; the interface carries the same caveats (`results.json` → `c
 | "Among mapped fires, those in neighbourhoods with many recent fires, far from built-up land and roads, and on steeper ground were more often large, in this model." | "Remoteness causes large fires" or "more roads would prevent large fires." (Associations; the model cannot separate suppression, fuel and mapping effects.) |
 | "Under spatial and temporal validation the model ranks fires with an AUC of about 0.75 and roughly doubles precision over chance." | "The model predicts which fires will become large." (Moderate skill; it is not an operational tool.) |
 | "The risk layer shows where the model thinks a fire, if one started on a typical hot summer day, would be more likely to reach 100 ha." | "The risk layer shows where fires will happen" or "the chance of fire here is 40%." (Ignitions are not modelled; probabilities are not calibrated.) |
-| "In the simulator, this firebreak reduced burned area by X% compared with the same fire without it." | "This firebreak would stop a real fire." (Scenario, not forecast; no suppression; one weather case; one seed.) |
+| "In the simulator, this firebreak reduced burned area by X% compared with the same fire without it; across 30 runs it was crossed in Y% of them." | "This firebreak would stop a real fire." (Scenario, not forecast; breaching follows grass-fire experiments; firefighting is optimistic; one scenario.) |
 | "After calibration, simulated area at the mapped duration matches on average, within about a factor of two per fire." | "The simulator predicts where a fire will go." (It does not beat a wind ellipse at shape.) |
 
 ## Consolidated caveats
@@ -63,14 +63,19 @@ Code: all modules; the interface carries the same caveats (`results.json` → `c
 
 23. Surface fire only: no crown fire, no fire-atmosphere coupling, no pyroconvection.
 24. Uniform wind over the window; no terrain steering.
-25. No suppression.
+25. Firefighting is a simplified model (line built and held within published intensity limits at
+    published production rates). Replayed against past fires it is far too effective, so its
+    results are optimistic (chapter 06, section 6). Crews are not moved, rested or prioritised.
 26. Dead fuel moisture from equilibrium moisture with a simple rain rule; live moisture has no effect
     under the default fuel mapping.
 27. Fuel recovery times and treatment residuals are assumptions.
 28. Spotting is a seeded heuristic.
 29. Stored intensity is head-fire intensity at each cell (a worst case).
 30. One calibration factor (0.5) absorbs suppression and fuel-map error; it was fitted on squares
-    with spotting off and is reused on hexagons with spotting on.
+    with spotting off and is reused on hexagons, with spotting on and with firefighting on. It slows
+    travel only; intensity and everything that depends on it use the uncalibrated rate.
+30a. Firebreak crossing uses Wilson's (1988) grass-fire experiments (breaks 1.5 to 15 m) for every
+    fuel and width, and treats each cell's crossing attempt as one of his trials.
 31. Interventions are drawn at grid resolution; the searches test a small fixed set of options with
     one seed.
 

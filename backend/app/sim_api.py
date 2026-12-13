@@ -30,9 +30,16 @@ FUEL_COLORS = {0: (0, 0, 0, 0), 1: (214, 190, 92, 170), 3: (126, 182, 104, 190),
 
 
 def calibrated_ros_adj() -> float:
+    """The spread factor fitted to mapped fires (validation/replay.py). The same factor is used with
+    firefighting on: the replayed fires all escaped initial attack, so it mostly reflects fuel and
+    model error rather than suppression, and no separate factor can be fitted (docs/methodology/06)."""
     if CALIBRATION.exists():
         return float(json.loads(CALIBRATION.read_text()).get("ros_adj", 1.0))
     return 1.0
+
+
+def _sup_on(d: dict) -> bool:
+    return bool(d.get("suppression") and d["suppression"].get("enabled"))
 
 
 class Weather(BaseModel):
@@ -44,6 +51,17 @@ class Weather(BaseModel):
     live_moisture_pct: float = 90
     diurnal: bool = True
     hourly: dict | None = None
+
+
+class Suppression(BaseModel):
+    """Firefighting resources (sim/suppression.py). Defaults are an assumed typical initial response."""
+    enabled: bool = False
+    hand_crews: int = Field(2, ge=0, le=50)
+    crew_arrival_min: float = Field(45, ge=0, le=1440)
+    dozers: int = Field(1, ge=0, le=20)
+    dozer_arrival_min: float = Field(90, ge=0, le=1440)
+    aircraft: bool = False
+    aircraft_arrival_min: float = Field(180, ge=0, le=1440)
 
 
 class Scenario(BaseModel):
@@ -59,6 +77,7 @@ class Scenario(BaseModel):
     ros_adj: float | None = None
     grid: str = "hex"  # "hex" (Uber H3, resolution 10) or "square" (100 m)
     acceleration: bool = True  # point-source build-up to equilibrium spread (McAlpine & Wakimoto 1991; FBP ST-X-3)
+    suppression: Suppression = Suppression()
 
 
 def _payload(res: dict, inp: dict, summary: dict, *, with_grids: bool = True) -> dict:
@@ -77,7 +96,9 @@ def _payload(res: dict, inp: dict, summary: dict, *, with_grids: bool = True) ->
             "arrival": arrival,
             "intensity": res["intensity"].astype(np.float32),
             "kind": kind,
-            "barrier": (inp["barrier"] > 0).astype(np.uint8) | (inp["treated"].astype(np.uint8) << 1),
+            # bit 0 firebreak, bit 1 prescribed burn, bit 2 crew-built line
+            "barrier": ((inp["barrier"] > 0).astype(np.uint8) | (inp["treated"].astype(np.uint8) << 1)
+                        | ((res["sup_line"] > 0).astype(np.uint8) << 2)),
         }
         merc, bounds, (h, w) = to_mercator(layers, inp["win"].transform, nodata={"arrival": -1})
         out["grid"] = {"bounds": bounds, "width": w, "height": h,
@@ -97,12 +118,15 @@ def sim_defaults() -> dict:
         "assumptions": [
             "SIMULATED. A hypothetical scenario for planning and learning, not a forecast of a real fire.",
             "Surface fire only (Rothermel 1972). Crown fire, fire-atmosphere coupling and terrain effects on wind are not modelled.",
-            "No suppression: aircraft, crews and engines are not represented, so spread is unchecked.",
+            "Firefighting is off unless switched on. When on, crews and dozers build line where the fire is within their reach (Alexander 2001: hand tools below 500 kW/m, machines below 2000 kW/m, below 4000 kW/m with aircraft) at published production rates (NWCG 2021). Crews are not moved, rested or prioritised by value at risk.",
+            "Firebreaks and crew lines are crossed with the probability Wilson (1988) measured on experimental grass fires, from fireline intensity, cleared width and woody fuel nearby. Wider breaks than his 15 m are extrapolated.",
+            "The calibration factor slows the fire's travel only. Intensity, flames, spotting and breaching use the uncalibrated Rothermel rate.",
             "Fuel is assigned from 2021 satellite land cover (no fuel map exists for Albania). WorldCover labels much maquis as grass or trees.",
             "Wind is uniform over the domain. Dead fuel moisture is estimated from temperature and humidity.",
             "A fire lit from a point builds up to its full spread rate over about 20 minutes (McAlpine and Wakimoto 1991; Canadian FBP System ST-X-3, eq. 70-72, a = 0.115/min). Backburns, as line ignitions, start at full rate. The calibration replays use the same build-up.",
             "Spotting is a stochastic heuristic (seeded); different seeds give different outcomes.",
             "Firebreaks are drawn at grid resolution (100 m squares or ~66 m-edge H3 hexagons); whether fire crosses uses the true cleared width.",
+            "A held backburn burns only between its line and the fire. Crossing out of that zone is an escape: the edge holds below 2000 kW/m and above that is crossed with Wilson's probability for the control line's width.",
             "Hexagon runs use Uber H3 resolution 10 (~1.5 ha cells); each takes the landscape value under its centre. Calibration and validation were done on the square grid.",
         ],
     }
@@ -113,14 +137,17 @@ def sim_run(scn: Scenario, compare: bool = True) -> dict:
     d = scn.model_dump()
     if not d["ignitions"]:
         raise HTTPException(400, "Place at least one ignition point.")
+    user_ros = d["ros_adj"]
     if d["ros_adj"] is None:
         d["ros_adj"] = calibrated_ros_adj()
     d["weather"] = {k: v for k, v in d["weather"].items() if v is not None}
     t0 = time.perf_counter()
     res, inp, summary = sc.run(d)
     out = {"scenario": _payload(res, inp, summary)}
-    if compare and d["interventions"]:
-        base = {**d, "interventions": []}
+    if compare and (d["interventions"] or _sup_on(d)):
+        # Baseline: nothing done at all (no interventions, no firefighting).
+        base = {**d, "interventions": [], "suppression": {"enabled": False},
+                "ros_adj": user_ros if user_ros is not None else calibrated_ros_adj()}
         bres, binp, bsum = sc.run(base)
         out["baseline"] = _payload(bres, binp, bsum)
         # When does the unchecked fire reach each intervention? (deadline for backburns and breaks)
@@ -154,24 +181,30 @@ def sim_ensemble(scn: Scenario, n: int = 30) -> dict:
     d = scn.model_dump()
     if not d["ignitions"]:
         raise HTTPException(400, "Place at least one ignition point.")
+    user_ros = d["ros_adj"]
     if d["ros_adj"] is None:
         d["ros_adj"] = calibrated_ros_adj()
     d["weather"] = {k: v for k, v in d["weather"].items() if v is not None}
     t0 = time.perf_counter()
-    e = ensemble.run(d, n=n)
+    e = ensemble.run(d, n=n, baseline_ros_adj=user_ros if user_ros is not None else calibrated_ros_adj())
     count, t50, inp = e.pop("count"), e.pop("t50"), e.pop("inp")
+    count0 = e.pop("count_baseline", None)
     if "m" in inp:
         from sim import hexgrid
 
-        keep = np.nonzero(count > 0)[0]
+        keep = np.nonzero((count > 0) | ((count0 > 0) if count0 is not None else False))[0]
         e["hex"] = {"h3_res": hexgrid.RES, "cells": [inp["m"]["cells"][i] for i in keep],
                     "p": (count[keep] / n).round(3).tolist(),
                     "t50": np.where(np.isfinite(t50[keep]), t50[keep], -1).round(1).tolist()}
+        if count0 is not None:
+            e["hex"]["p0"] = (count0[keep] / n).round(3).tolist()
     else:
         win = inp["win"]
         shape = (win.height, win.width)
         layers = {"prob": (count.reshape(shape) / n).astype(np.float32),
                   "t50": np.where(np.isfinite(t50), t50, -1).reshape(shape).astype(np.float32)}
+        if count0 is not None:
+            layers["prob0"] = (count0.reshape(shape) / n).astype(np.float32)
         merc, bounds, (h, w) = to_mercator(layers, win.transform, nodata={"t50": -1})
         e["grid"] = {"bounds": bounds, "width": w, "height": h, **{k: b64(v) for k, v in merc.items()}}
     e["series"]["t_min"] = list(range(0, d["hours"] * 60 + 10, 10))

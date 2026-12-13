@@ -149,8 +149,16 @@ humidity, the spread rate and the ignition point drawn from their uncertainty, a
 each cell burned. The right-hand panel gives the likely range of burned area over time, the chance
 that each village is reached and when, and which input drives the range. Thirty runs take one to two
 seconds. Switch between **Single run** and **Burn probability** at the top of the map legend. On
-past fires the real burned area fell inside the 10th–90th percentile range 85% of the time
+past fires the real burned area fell inside the 10th–90th percentile range 84% of the time
 (docs/VALIDATION.md).
+
+**Test an intervention or firefighting.** Draw a firebreak, prescribed burn or backburn with the tools
+above the map, or tick **Model firefighting** in section 4 and set crews, dozers and their arrival
+times. Run again: the right-hand panel says whether each held ("Did it hold?") and compares the run
+with the same fire with nothing done. Firebreak crossing, backburn escapes and line holding are
+chances, so press **Burn probability** to see how often each works across many runs; the map legend
+then switches between **With actions**, **Without** and **Change**. Firefighting results are
+optimistic (docs/VALIDATION.md, firefighting check).
 
 From the **History** tab, **Replay in simulator with this fire's real weather** loads a mapped fire
 with its own hourly weather and duration and draws the mapped perimeter for comparison.

@@ -5,9 +5,9 @@ import type { MapRef } from 'react-map-gl/maplibre'
 
 import { api } from '../lib/api'
 import type {
-  BackburnTiming, EnsembleResponse, FirebreakSearch, Intervention, LonLat, RasterMeta, ScenarioSpec, SimDefaults, SimResponse,
+  BackburnTiming, EnsembleResponse, FirebreakSearch, Intervention, LonLat, RasterMeta, ScenarioSpec, SimDefaults, SimResponse, Suppression,
 } from '../lib/types'
-import { ARRIVAL_COLORS, cellColor, decodeGrid, decodeProb, fireExtent, hexRows, INTENSITY_CLASSES, PROB_CLASSES, probColor, probExtent, renderFrame, renderProb, SIM_COLORS, type DecodedGrid, type HexRow } from '../lib/simRender'
+import { ARRIVAL_COLORS, cellColor, decodeGrid, decodeProb, DIFF_CLASSES, diffColor, fireExtent, hexRows, INTENSITY_CLASSES, PROB_CLASSES, probColor, probExtent, renderFrame, renderProb, SIM_COLORS, type DecodedGrid, type HexRow, type ProbMode } from '../lib/simRender'
 import { BASEMAPS, CN, compass, fmtHa, hexToRgb } from '../lib/style'
 import { BaseMap } from './BaseMap'
 import { SimTimeline } from './SimTimeline'
@@ -17,11 +17,15 @@ import { Prov, Slider, WindArrow } from './controls'
 
 type Tool = 'ignite' | 'firebreak' | 'prescribed_burn' | 'backburn' | null
 
+const DEFAULT_SUPPRESSION: Suppression = {
+  enabled: false, hand_crews: 2, crew_arrival_min: 45, dozers: 1, dozer_arrival_min: 90, aircraft: false, aircraft_arrival_min: 180,
+}
+
 const TOOL_HELP: Record<Exclude<Tool, null>, string> = {
   ignite: 'Click the map to place the ignition. Shift-click adds another.',
   firebreak: 'Click to add points along the firebreak; double-click to finish.',
   prescribed_burn: 'Click the corners of the treated area; double-click to finish.',
-  backburn: 'Click along the line to light; double-click to finish. A held control line is added on the side away from the fire.',
+  backburn: 'Click along the line to light; double-click to finish. The burn is held between the line and the fire; fire crossing out of that zone is an escape.',
 }
 
 /**
@@ -83,6 +87,7 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
   const [ensSpec, setEnsSpec] = useState<string | null>(null)
   const [ensN, setEnsN] = useState(30)
   const [view, setView] = useState<'single' | 'prob'>('single')
+  const [probMode, setProbMode] = useState<ProbMode>('with')
   const tPanel = useThrottled(t, 250)
 
   useEffect(() => {
@@ -136,6 +141,7 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
       setEns(e)
       setEnsSpec(JSON.stringify(runSpec))
       setView('prob')
+      setProbMode('with')
       const box = probExtent(e)
       if (box) mapRef.current?.fitBounds(box, { padding: { top: 90, bottom: 60, left: 300, right: 60 }, maxZoom: 15, duration: 1200 })
     } catch (err) {
@@ -147,8 +153,10 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
   const ensStale = ens !== null && ensSpec !== JSON.stringify(runSpec)
   const showProb = view === 'prob' && ens !== null
   const probGrid = useMemo(() => (ens?.grid ? decodeProb(ens.grid) : null), [ens])
-  const probImage = useMemo(() => (probGrid ? renderProb(probGrid) : null), [probGrid])
-  const probHexes = useMemo(() => (ens?.hex ? ens.hex.cells.map((id, i) => ({ id, p: ens.hex!.p[i], t50: ens.hex!.t50[i] })) : null), [ens])
+  const paired = !!(ens?.comparison)
+  const mode: ProbMode = paired ? probMode : 'with'
+  const probImage = useMemo(() => (probGrid ? renderProb(probGrid, mode) : null), [probGrid, mode])
+  const probHexes = useMemo(() => (ens?.hex ? ens.hex.cells.map((id, i) => ({ id, p: ens.hex!.p[i], t50: ens.hex!.t50[i], p0: ens.hex!.p0?.[i] ?? -1 })) : null), [ens])
 
   const grids = useMemo(() => result?.scenario.grid ? {
     scenario: decodeGrid(result.scenario.grid),
@@ -173,6 +181,8 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
 
   const set = (patch: Partial<ScenarioSpec>) => setSpec({ ...spec, ...patch })
   const setW = (patch: Partial<ScenarioSpec['weather']>) => setSpec({ ...spec, weather: { ...spec.weather, ...patch } })
+  const sup: Suppression = { ...DEFAULT_SUPPRESSION, ...(spec.suppression ?? {}) }
+  const setSup = (patch: Partial<Suppression>) => setSpec({ ...spec, suppression: { ...sup, ...patch } })
   const addIntervention = (iv: Intervention) => set({ interventions: [...spec.interventions, iv] })
   const updateIntervention = (i: number, patch: Partial<Intervention>) =>
     set({ interventions: spec.interventions.map((iv, j) => (j === i ? ({ ...iv, ...patch } as Intervention) : iv)) })
@@ -233,9 +243,11 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
     showProb && probGrid && probImage && new BitmapLayer({
       id: 'prob', image: probImage, bounds: probGrid.bounds, textureParameters: { minFilter: 'nearest', magFilter: 'nearest' },
     }),
-    showProb && probHexes && new H3HexagonLayer<{ id: string; p: number; t50: number }>({
+    showProb && probHexes && new H3HexagonLayer<{ id: string; p: number; t50: number; p0: number }>({
       id: 'prob-hex', data: probHexes, getHexagon: (d) => d.id, extruded: false, highPrecision: false, pickable: true,
-      stroked: false, getFillColor: (d) => probColor(d.p) ?? [0, 0, 0, 0],
+      stroked: false,
+      getFillColor: (d) => ((mode === 'diff' ? diffColor(d.p0, d.p) : probColor(mode === 'without' ? d.p0 : d.p)) ?? [0, 0, 0, 0]) as [number, number, number, number],
+      updateTriggers: { getFillColor: [mode] },
     }),
     !showProb && g && frame && new BitmapLayer({
       id: 'sim', image: frame, bounds: g.bounds,
@@ -356,7 +368,7 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
               </div>
               {iv.type === 'firebreak' && (
                 <Slider label="Cleared width" value={iv.width_m} min={3} max={100} unit="m" onChange={(v) => updateIntervention(i, { width_m: v })}
-                  hint="Fire crosses only if flames are longer than this, or by spotting." />
+                  hint="Crossed with the chance Wilson (1988) measured: higher for hotter fire at the break and woody fuel nearby, lower for wider breaks. Embers can also cross." />
               )}
               {iv.type === 'prescribed_burn' && (
                 <Slider label="Years since the burn" value={iv.years_since} min={0} max={10} step={0.5} unit="y"
@@ -367,7 +379,7 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
                   <Slider label="Light at" value={iv.start_min} min={0} max={spec.hours * 60} step={10} unit="min after ignition"
                     onChange={(v) => updateIntervention(i, { start_min: v })} />
                   <Slider label="Control line width" value={iv.control_width_m} min={0} max={30} unit="m"
-                    onChange={(v) => updateIntervention(i, { control_width_m: v })} hint="Road or dozer line held on the far side (0 = none)." />
+                    onChange={(v) => updateIntervention(i, { control_width_m: v })} hint="Line around the burn zone. Crews hold it below 2,000 kW/m; above that fire can escape across it. 0 = an unheld burn." />
                   <button className="btn ghost small" onClick={() => backburnTiming(i)} disabled={!!busy}>
                     {busy === `timing${i}` ? 'Testing timings…' : 'Test lighting times'}
                   </button>
@@ -413,7 +425,29 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
         </section>
 
         <section>
-          <h2>4 · Model settings</h2>
+          <h2>4 · Firefighting</h2>
+          <label className="check"><input type="checkbox" checked={sup.enabled} onChange={(e) => setSup({ enabled: e.target.checked })} />
+            <span>Model firefighting<br />
+              <span className="muted small">Crews and dozers build line where the fire is within their reach, at published production rates.</span></span></label>
+          {sup.enabled && (
+            <>
+              <Slider label="Hand crews (20 people)" value={sup.hand_crews} min={0} max={10} onChange={(v) => setSup({ hand_crews: v })}
+                hint="Attack fire below 500 kW/m. About 200 m of line an hour per crew in grass, 140 m in shrub and forest." />
+              <Slider label="Crews arrive after" value={sup.crew_arrival_min} min={0} max={240} step={5} unit="min" onChange={(v) => setSup({ crew_arrival_min: v })} />
+              <Slider label="Dozers" value={sup.dozers} min={0} max={6} onChange={(v) => setSup({ dozers: v })}
+                hint="Hold fire below 2,000 kW/m. Fast on gentle ground, slow in dense shrub, no use on slopes over 55%." />
+              <Slider label="Dozers arrive after" value={sup.dozer_arrival_min} min={0} max={360} step={5} unit="min" onChange={(v) => setSup({ dozer_arrival_min: v })} />
+              <label className="check"><input type="checkbox" checked={sup.aircraft} onChange={(e) => setSup({ aircraft: e.target.checked })} />
+                <span>Aircraft support<br /><span className="muted small">Retardant drops let ground forces hold fire up to 4,000 kW/m.</span></span></label>
+              {sup.aircraft && <Slider label="Aircraft arrive after" value={sup.aircraft_arrival_min} min={0} max={720} step={15} unit="min" onChange={(v) => setSup({ aircraft_arrival_min: v })} />}
+              <p className="muted small">Above 4,000 kW/m no one can hold the fire (Alexander 2001). Production rates: NWCG (2021). Lines are crossed with Wilson&apos;s (1988) chance when the fire there outgrows the crews.</p>
+              <p className="small notice">Read this as optimistic. Replayed against 173 past Albanian fires, this response would have held them to about 5% of the area they really burned. Either the real response was smaller or later, or the published rates are optimistic for Albanian terrain; the replays cannot tell which.</p>
+            </>
+          )}
+        </section>
+
+        <section>
+          <h2>5 · Model settings</h2>
           <label className="check"><input type="checkbox" checked={spec.spotting} onChange={(e) => set({ spotting: e.target.checked })} />
             Spotting (embers, random)</label>
           {spec.spotting && <Slider label="Random seed" value={spec.seed} min={1} max={50} onChange={(v) => set({ seed: v })} />}
@@ -458,14 +492,18 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
           initialView={seed?.view ?? { longitude: 19.9, latitude: 40.4, zoom: 9.5 }}
           cursor={tool ? 'crosshair' : undefined}
           getTooltip={showProb ? ({ object }) => {
-            const d = object as { p: number; t50: number } | undefined
+            const d = object as { p: number; t50: number; p0: number } | undefined
             if (!d) return null
-            return { html: `<b>${Math.round(d.p * 100)}%</b> of ${ens!.n} runs burned this cell${d.t50 >= 0 ? `<br/>half of them by ${Math.floor(d.t50 / 60)}h ${String(Math.round(d.t50 % 60)).padStart(2, '0')}m` : ''}`, className: 'map-tooltip' }
+            const pc = (v: number) => `${Math.round(v * 100)}%`
+            const head = paired
+              ? `Burned in <b>${pc(d.p)}</b> of ${ens!.n} runs with your actions, <b>${pc(Math.max(d.p0, 0))}</b> without`
+              : `<b>${pc(d.p)}</b> of ${ens!.n} runs burned this cell`
+            return { html: `${head}${d.t50 >= 0 ? `<br/>half of them by ${Math.floor(d.t50 / 60)}h ${String(Math.round(d.t50 % 60)).padStart(2, '0')}m` : ''}`, className: 'map-tooltip' }
           } : undefined}
           onMapClick={onMapClick}
           onMapDblClick={tool && tool !== 'ignite' ? (ll) => finishDraft([...draft, ll]) : undefined}
         >
-          <div className="sim-banner">SIMULATION · hypothetical scenario, not a forecast · no suppression modelled</div>
+          <div className="sim-banner">SIMULATION · hypothetical scenario, not a forecast · {sup.enabled ? 'firefighting modelled' : 'no firefighting modelled'}</div>
           {observed && <div className="sim-banner replay">Replaying {observed.label} · outline = EFFIS mapped perimeter</div>}
           <div className="map-legend">
             {ens && (
@@ -476,11 +514,29 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
             )}
             {showProb ? (
               <>
-                <div className="legend-title">Share of {ens!.n} runs that burned the cell</div>
-                {PROB_CLASSES.map((c) => (
-                  <div key={c.label} className="legend-row"><span className="swatch" style={{ background: `rgba(${c.color.slice(0, 3).join(',')},${c.color[3] / 255})` }} />{c.label}</div>
-                ))}
-                <div className="legend-row"><span className="swatch" style={{ background: CN.text }} />Firebreak / control line</div>
+                {paired && (
+                  <div className="segmented small legend-seg" role="group" aria-label="Probability shown">
+                    <button className={mode === 'with' ? 'on' : ''} onClick={() => setProbMode('with')}>With actions</button>
+                    <button className={mode === 'without' ? 'on' : ''} onClick={() => setProbMode('without')}>Without</button>
+                    <button className={mode === 'diff' ? 'on' : ''} onClick={() => setProbMode('diff')}>Change</button>
+                  </div>
+                )}
+                {mode === 'diff' ? (
+                  <>
+                    <div className="legend-title">Change in burn probability made by your actions</div>
+                    {DIFF_CLASSES.map((c) => (
+                      <div key={c.label} className="legend-row"><span className="swatch" style={{ background: `rgba(${c.color.slice(0, 3).join(',')},${c.color[3] / 255})` }} />{c.label}</div>
+                    ))}
+                  </>
+                ) : (
+                  <>
+                    <div className="legend-title">Share of {ens!.n} runs that burned the cell{paired ? (mode === 'with' ? ', with your actions' : ', with nothing done') : ''}</div>
+                    {PROB_CLASSES.map((c) => (
+                      <div key={c.label} className="legend-row"><span className="swatch" style={{ background: `rgba(${c.color.slice(0, 3).join(',')},${c.color[3] / 255})` }} />{c.label}</div>
+                    ))}
+                  </>
+                )}
+                <div className="legend-row"><span className="swatch" style={{ background: CN.text }} />Firebreak / backburn line</div>
               </>
             ) : (<>
             <div className="legend-title">Fire arrival</div>
@@ -496,9 +552,12 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
             <div className="legend-row"><span className="swatch" style={{ background: `rgba(${SIM_COLORS.treated.join(',')})`, outline: `1px solid ${CN.cool}` }} />Prescribed burn (treated)</div>
             {(grids?.baseline || result?.baseline?.hex) && (
               <label className="legend-row check"><input type="checkbox" checked={showSaved} onChange={(e) => setShowSaved(e.target.checked)} />
-                <span className="swatch" style={{ background: `rgba(${SIM_COLORS.saved.join(',')})` }} />Saved by interventions</label>
+                <span className="swatch" style={{ background: `rgba(${SIM_COLORS.saved.join(',')})` }} />Saved by your actions</label>
             )}
-            <div className="legend-row"><span className="swatch" style={{ background: CN.text }} />Firebreak / control line</div>
+            <div className="legend-row"><span className="swatch" style={{ background: CN.text }} />Firebreak / backburn line</div>
+            {result?.scenario.summary.firefighting && (
+              <div className="legend-row"><span className="swatch" style={{ background: `rgba(${SIM_COLORS.crewLine.join(',')})` }} />Line built by crews</div>
+            )}
             </>)}
             {observed && (
               <label className="legend-row check"><input type="checkbox" checked onChange={() => setObserved(null)} />

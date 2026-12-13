@@ -19,6 +19,12 @@ For each EFFIS fire of at least --min-ha hectares:
 5. Calibration: a single spread-rate multiplier (ros_adj) is chosen on fires up to 2022 so that the
    median fixed-duration area ratio is closest to 1, then tested on 2023 onwards. This absorbs
    suppression, fuel-map error and everything else; it is a correction factor, not physics.
+6. Firefighting check (a diagnostic, not a calibration): the same replays with the firefighting
+   model switched on (sim/suppression.py DEFAULT_RESPONSE: two hand crews at 45 minutes, one dozer
+   at 90, no aircraft; assumed, as the record holds no resources). Every fire here is >= 300 ha,
+   so every one escaped initial attack; fires that crews contained are missing from the sample.
+   A factor fitted on them would be biased, so none is fitted. The check shows how far the modelled
+   response would have shrunk fires that in reality were not stopped.
 
 Spotting is off here so that runs are deterministic.
 
@@ -27,6 +33,8 @@ Outputs: data/processed/validation/replays.json and calibration.json.
 import argparse
 import json
 import math
+import os
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime, timedelta
 
 import geopandas as gpd
@@ -40,9 +48,12 @@ from sim import scenario as sc
 from sim.engine import ACCEL_POINT, spread
 from sim.era5 import era5_hourly
 from sim.fuels import fuel_table
+from sim.suppression import DEFAULT_RESPONSE
 
 OUT = PROCESSED / "validation"
 ROS_GRID = [0.15, 0.25, 0.35, 0.5, 0.7, 1.0]
+SUP_GRID = [0.35, 0.5, 0.7, 1.0, 1.4]
+SUPPRESSION = {"enabled": True, **DEFAULT_RESPONSE}
 TRAIN_MAX_YEAR = 2022
 
 
@@ -135,6 +146,13 @@ def replay(fire, hours_cap: int = 72) -> dict | None:
                 "iou": round(iou(sim, obs), 3),
                 "edge": res["edge_hit"],
             }
+    for k in SUP_GRID:
+        res = spread(inp["fuel"], inp["tan_slope"], inp["upslope"], fuel_table(), inp["ignitions"], inp["weather"],
+                     load_mult=inp["load"], depth_mult=inp["load"], barrier_w=inp["barrier"], t_max=hours * 60,
+                     ros_adj=k, spotting=False, accel=ACCEL_POINT, suppression=SUPPRESSION, seed=1)
+        sim = np.isfinite(res["arrival"])
+        out["runs"][f"sup:{k}"] = {"area_ratio": round(float(sim.sum() / max(obs.sum(), 1)), 3),
+                                   "iou": round(iou(sim, obs), 3), "edge": res["edge_hit"]}
     # Matched-area shape test, from a long unconstrained run (speed does not matter here).
     res = spread(inp["fuel"], inp["tan_slope"], inp["upslope"], fuel_table(), inp["ignitions"], inp["weather"],
                  load_mult=inp["load"], depth_mult=inp["load"], barrier_w=inp["barrier"], t_max=hours * 60 * 50,
@@ -168,6 +186,7 @@ def summarise(fires: list[dict]) -> dict:
     curve = [{"ros_adj": k, **stats(train, f"default:{k}")} for k in ROS_GRID]
     best = min(curve, key=lambda c: abs(math.log10(max(c["median_area_ratio"], 1e-3))))
     k = best["ros_adj"]
+    sup_curve = [{"ros_adj": v, **stats(df, f"sup:{v}")} for v in SUP_GRID]
     m = df.matched.apply(pd.Series)
     ok = m.sim.notna()
     matched = {
@@ -180,6 +199,8 @@ def summarise(fires: list[dict]) -> dict:
     return {
         "calibration": {"ros_adj": k, "chosen_on": f"fires {int(train.year.min())}-{TRAIN_MAX_YEAR} (n={len(train)})",
                         "rule": "median simulated/observed area ratio closest to 1 at the EFFIS duration", "curve": curve},
+        "suppression_check": {"response": SUPPRESSION, "fires": "all replayed fires (each >= 300 ha, so each escaped initial attack)",
+                              "curve": sup_curve, "at_calibrated": stats(df, f"sup:{k}") if k in SUP_GRID else None},
         "test": {"period": f"{TRAIN_MAX_YEAR + 1}-{int(df.year.max())}", **stats(test, f"default:{k}")},
         "train": stats(train, f"default:{k}"),
         "fuel_mapping_alt": {"description": "Shrubland as chaparral (fuel model 4) instead of model 6, at the calibrated ros_adj, all fires",
@@ -188,10 +209,18 @@ def summarise(fires: list[dict]) -> dict:
     }
 
 
+def _replay_safe(fire):
+    try:
+        return fire.fire_id, replay(fire), None
+    except Exception as e:
+        return fire.fire_id, None, f"{type(e).__name__}: {e}"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--min-ha", type=float, default=300)
     ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     args = ap.parse_args()
     fires = gpd.read_file(PROCESSED / "fires.geojson").to_crs(CRS_METRIC)
     fires["fire_date"] = pd.to_datetime(fires.fire_date)
@@ -200,17 +229,19 @@ def main() -> None:
     if args.limit:
         sel = sel.iloc[: args.limit]
     print(f"replaying {len(sel)} fires >= {args.min_ha:.0f} ha")
-    out = []
-    for i, (_, f) in enumerate(sel.iterrows(), 1):
-        try:
-            r = replay(f)
-        except Exception as e:  # report, never silently drop
-            print(f"  {f.fire_id}: failed ({type(e).__name__}: {e})")
-            continue
-        if r:
-            out.append(r)
-        if i % 20 == 0:
-            print(f"  {i}/{len(sel)}", flush=True)
+    rows = [f for _, f in sel.iterrows()]
+    results: dict[str, dict] = {}
+    with ProcessPoolExecutor(max_workers=args.workers) as pool:
+        futs = {pool.submit(_replay_safe, f): f.fire_id for f in rows}
+        for i, fut in enumerate(as_completed(futs), 1):
+            fid, r, err = fut.result()
+            if err:  # report, never silently drop
+                print(f"  {fid}: failed ({err})")
+            elif r:
+                results[fid] = r
+            if i % 20 == 0:
+                print(f"  {i}/{len(sel)}", flush=True)
+    out = [results[f.fire_id] for f in rows if f.fire_id in results]  # date order, as before
     summary = summarise(out)
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "replays.json").write_text(json.dumps({**summary, "fires": out}))

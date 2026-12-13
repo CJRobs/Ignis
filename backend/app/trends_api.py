@@ -54,7 +54,7 @@ def _firms() -> pd.DataFrame:
     g = gpd.sjoin(g, adm1, how="inner", predicate="within").rename(columns={"name": "county"})  # Albania only
     d = pd.DataFrame(g.drop(columns=["geometry", "index_right"]))
     dt = pd.to_datetime(d.acq_date)
-    d["year"], d["month"], d["doy"], d["weekday"] = dt.dt.year, dt.dt.month, dt.dt.dayofyear, dt.dt.day_of_week
+    d["year"], d["month"], d["doy"], d["weekday"] = dt.dt.year, dt.dt.month, dt.dt.day_of_year, dt.dt.day_of_week
     d["h3"] = [h3.latlng_to_cell(a, b, HEX_RES) for a, b in zip(d.lat, d.lon)]
     hs = PROCESSED / "hex" / "hex_static.csv"
     if hs.exists():
