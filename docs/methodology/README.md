@@ -17,12 +17,13 @@ what each step can and cannot show.
 | [02-features.md](02-features.md) | The 35 model inputs, how each is measured, and the leakage rules | `pipeline/features.py`, `ml/train.py` |
 | [03-ml-model.md](03-ml-model.md) | The large-fire model: targets, baselines, CatBoost, validation, SHAP, the national risk layer | `ml/train.py`, `ml/risk.py` |
 | [04-fire-weather-index.md](04-fire-weather-index.md) | How the Canadian Fire Weather Index codes are computed from ERA5 | `pipeline/fwi.py`, `pipeline/weather.py` |
-| [05-spread-simulator.md](05-spread-simulator.md) | Fuel models, Rothermel physics, the spread engine on squares and hexagons, weather, spotting | `sim/fuels.py`, `sim/rothermel.py`, `sim/engine.py`, `sim/hexgrid.py`, `sim/scenario.py`, `sim/era5.py` |
+| [05-spread-simulator.md](05-spread-simulator.md) | Fuel models, Rothermel physics, the spread engine on squares and hexagons, weather, spotting, burn-probability ensembles | `sim/fuels.py`, `sim/rothermel.py`, `sim/engine.py`, `sim/hexgrid.py`, `sim/scenario.py`, `sim/era5.py`, `sim/ensemble.py` |
 | [06-interventions-and-optimisation.md](06-interventions-and-optimisation.md) | Firebreaks, prescribed burns, backburns, the baseline comparison and the two searches | `sim/scenario.py`, `sim/engine.py`, `sim/optimise.py`, `backend/app/sim_api.py` |
-| [07-validation.md](07-validation.md) | Replaying historical fires, ignition estimation, IoU and area ratio, reference shapes, calibration | `validation/replay.py` |
+| [07-validation.md](07-validation.md) | Replaying historical fires, ignition estimation, IoU and area ratio, reference shapes, calibration, and the burn-probability ensemble check | `validation/replay.py`, `validation/ensemble.py` |
 | [08-limitations-and-ethics.md](08-limitations-and-ethics.md) | All caveats in one place, and which claims the platform can and cannot support | all |
 | [09-reproducibility.md](09-reproducibility.md) | How to rebuild everything, the tests, where outputs land, other countries | `scripts/dev.sh`, `tests/` |
 | [10-fire-likelihood.md](10-fire-likelihood.md) | The fire-likelihood model: chance of a mapped wildfire starting in each hexagon each month, its inputs and validation | `pipeline/firms.py`, `pipeline/climate.py`, `pipeline/monthly_weather.py`, `pipeline/hexcells.py`, `ml/occurrence.py` |
+| [11-trends-over-time.md](11-trends-over-time.md) | What is changing: 25 years of satellite detections, ten seasons of mapped fires and their fire weather as time series, with Theil-Sen trends and Mann-Kendall tests | `backend/app/trends_api.py` |
 
 ## The chain on one page
 

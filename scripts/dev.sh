@@ -37,6 +37,7 @@ step data/processed/monthly_weather.csv   pipeline.monthly_weather  # ERA5 month
 step data/processed/hex/hex_month.csv.gz  pipeline.hexcells     # H3 hexagon x month table
 step data/processed/occurrence/results.json ml.occurrence       # fire likelihood per hexagon and month, ~15 min
 step data/processed/validation/replays.json validation.replay   # replays large fires, ~10 min
+step data/processed/validation/ensemble.json validation.ensemble  # burn-probability ensembles on the same fires, ~2 min
 
 if [ ! -d frontend/node_modules ]; then
   echo "Installing frontend packages…"

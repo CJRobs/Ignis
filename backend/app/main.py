@@ -15,6 +15,7 @@ from backend.app import data
 from backend.app.ml_api import router as ml_router
 from backend.app.occurrence_api import router as occurrence_router
 from backend.app.sim_api import router as sim_router
+from backend.app.trends_api import router as trends_router
 from pipeline.config import PROCESSED
 
 app = FastAPI(title="Ignis API", version="0.7.0")
@@ -26,6 +27,7 @@ app.add_middleware(GZipMiddleware, minimum_size=2048)
 app.include_router(sim_router)
 app.include_router(ml_router)
 app.include_router(occurrence_router)
+app.include_router(trends_router)
 
 LAYERS = {"adm0", "adm1", "adm2"}
 

@@ -144,6 +144,17 @@ and reach 90% of its full spread rate after about 20 minutes. It follows McAlpin
 and the Canadian FBP System (ST-X-3, equations 70 to 72). See
 [docs/methodology/05-spread-simulator.md](docs/methodology/05-spread-simulator.md), section 6.
 
+**Burn probability** (under the Run button) runs the same scenario 20, 30 or 50 times with wind,
+humidity, the spread rate and the ignition point drawn from their uncertainty, and maps how often
+each cell burned. The right-hand panel gives the likely range of burned area over time, the chance
+that each village is reached and when, and which input drives the range. Thirty runs take one to two
+seconds. Switch between **Single run** and **Burn probability** at the top of the map legend. On
+past fires the real burned area fell inside the 10th–90th percentile range 85% of the time
+(docs/VALIDATION.md).
+
+From the **History** tab, **Replay in simulator with this fire's real weather** loads a mapped fire
+with its own hourly weather and duration and draws the mapped perimeter for comparison.
+
 Every simulation is a hypothetical scenario, not a forecast.
 
 ## 6. Run the tests

@@ -82,6 +82,19 @@ A single spread-rate factor (`ros_adj`) is fitted in Phase 7 so that, on fires f
 the median simulated area at the EFFIS duration matches the observed area. It absorbs suppression
 and fuel-map error. It is a correction factor, not physics, and the Simulator says so.
 
+## Burn probability (`sim/ensemble.py`)
+
+**Burn probability** runs the scenario 20, 30 or 50 times. Each run draws its own wind speed
+(×exp(N(0, 0.25))), wind direction (±N(0, 20°)), humidity (×exp(N(0, 0.15))), spread factor
+(×10^N(0, 0.31)) and ignition point (within 250 m), by Latin hypercube so every ensemble is
+balanced, with its own spotting seed. The map shows the share of runs that burned each cell; the
+panel shows the 10th, 50th and 90th percentile of burned area over time, the chance that each
+mapped settlement is reached and its median arrival time, and which input drives the range of
+outcomes. Thirty runs take about a second on squares and two on hexagons. The spread-factor width is
+the error spread measured by the replay validation; on held-out fires the real area fell inside the
+10th–90th percentile range 85% of the time (VALIDATION.md). Method: FSim-style burn probability
+(Finney et al. 2011), input-uncertainty ensembles (Benali et al. 2016).
+
 ## Grids: H3 hexagons (default) or 100 m squares
 
 The Simulator runs on Uber's H3 hexagonal grid by default (`sim/hexgrid.py`, resolution 10:

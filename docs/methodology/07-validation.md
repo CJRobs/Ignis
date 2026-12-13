@@ -131,6 +131,60 @@ The simulator beats the circle in 86.4% of fires but beats the wind ellipse in o
 Switching shrubland to chaparral barely changes overlap and raises the area ratio. The data do not
 support switching; WorldCover labels too little shrubland for the choice to matter much.
 
+## Burn-probability ensembles (`validation/ensemble.py`)
+
+The same 173 fires were run as 30-member ensembles (chapter 05, section 14) from the saved replay
+scenarios, on the square grid, at the calibrated factor. Each fire is scored four ways:
+
+- **Coverage.** Is the mapped area inside the ensemble's 10th–90th percentile range? A well-spread
+  ensemble covers about 80% of fires; much less means it is overconfident.
+- **Rank.** Where the mapped area falls among the members. A flat histogram means the spread is right.
+- **Brier score.** Mean squared error of the burn probability against the mapped perimeter, over the
+  cells any member or the perimeter touched, against the single central run (0 or 1 per cell).
+- **Reliability.** Across all fires, how often cells given a probability p were inside the perimeter.
+
+The spread-factor term carries the replay error spread (σ = 0.31 in log₁₀); a multiplier on it was
+tried on 2016–2022 and 1.0 put closest to 80% of mapped areas inside the range (chapter 05,
+section 14). Each fire has its own random seed. Results (`ensemble.json` → `train`, `test`):
+
+| Measure | 2016–2022 (n = 82) | 2023–2026 (n = 91) |
+|---|---|---|
+| Inside the 10th–90th percentile range | 0.817 | 0.846 |
+| Above the 90th percentile | 0.098 | 0.099 |
+| Below the 10th percentile | 0.085 | 0.055 |
+| Rank histogram, five bins from below all members to above all | 13, 21, 22, 10, 16 | 8, 21, 30, 13, 19 |
+| Median Brier score, burn probability | 0.057 | 0.058 |
+| Median Brier score, single run | 0.070 | 0.073 |
+| Share of fires where the burn-probability map scores better | 0.915 | 0.868 |
+| Median IoU, cells burned in half the members or more | 0.252 | 0.211 |
+| Median IoU, single run | 0.233 | 0.221 |
+
+Reliability, all 173 fires:
+
+| Probability | 0–0.1 | 0.1–0.2 | 0.2–0.3 | 0.3–0.4 | 0.4–0.5 | 0.5–0.6 | 0.6–0.7 | 0.7–0.8 | 0.8–0.9 | 0.9–1 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Share inside the perimeter | 0.02 | 0.04 | 0.09 | 0.14 | 0.18 | 0.24 | 0.31 | 0.37 | 0.45 | 0.60 |
+
+What this shows. The range is honest: coverage transfers to new years, the misses fall on both
+sides, and the ensemble median area matches the mapped area (median ratio 1.03 on 2023–2026). The
+burn-probability map beats the single run's Brier score on nearly nine fires in ten. The
+probabilities rank cells well but overstate in absolute terms, because the area is right more often
+than the place: the shape test above shows the simulator's limited skill on direction. Read a cell
+at 50% as "among the likelier half of the footprint", not as an even chance. Six of the eight
+largest fires fall inside the range; EFFIS-277838 and EFFIS-51780 do not, because the simulated
+fire stalls in every run (single runs 289 and 279 ha against 10,565 and 4,408 ha mapped).
+
+The per-fire sensitivity (Spearman correlation of each perturbation with burned area, median over
+fires) is spread factor 0.92, humidity −0.29, wind speed 0.14, ignition point −0.01, wind direction
+−0.01. Once the calibration uncertainty is admitted, it dominates the range of outcomes. That points
+to better fuel and suppression information, not more weather detail, as the way to narrow it.
+
+**A sampling error that was caught.** The first version gave every fire the same seed, so all 173
+ensembles used one shared set of 30 draws. That set had a low median spread factor, and every
+ensemble median came out at about 0.46 of the mapped area, with misses lopsided towards
+under-prediction. Isolating each input showed no single one was biased; the shared draws were.
+Latin hypercube sampling and a seed per fire removed the bias (ensemble median ÷ single run 0.95).
+
 ## Why the simulator does not beat the ellipse
 
 From docs/VALIDATION.md, with one addition from reading the code:
@@ -154,6 +208,8 @@ From docs/VALIDATION.md, with one addition from reading the code:
 - Calibration and validation were done on the square grid with spotting off. The Simulator defaults
   to hexagons with spotting on (docs/SIMULATION.md notes this).
 - 82 fires is a small calibration set, and 2018 and 2016 contribute very few.
+- The ensemble's spread-factor width was sized from the replay errors of all years, so its coverage
+  is not fully out of sample even on 2023–2026; the multiplier on it was chosen on 2016–2022 only.
 
 ## What this means for use
 

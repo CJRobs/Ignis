@@ -16,7 +16,7 @@ interface Props {
 
 const LAYER_LABELS: Record<keyof LayerToggles, string> = {
   perimeters: 'Fire perimeters',
-  points: 'Fire markers (sized by area)',
+  hexes: 'Fire hexagons (H3 summary)',
   heatmap: 'Burned-area density',
   counties: 'Counties (qarqe)',
   districts: 'Districts (pre-2015 rrethe)',

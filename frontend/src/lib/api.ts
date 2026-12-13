@@ -1,6 +1,6 @@
 import type {
   BackburnTiming, FeatureCollection, FirebreakSearch, Filters, Meta, MlFire, MlSummary, OccCell, OccMap, OccSummary, RasterMeta, ScenarioSpec,
-  SimDefaults, SimResponse, Stats, ValidationSummary,
+  EnsembleResponse, SimDefaults, SimResponse, Stats, Trends, ValidationSummary,
 } from './types'
 
 function query(f: Filters): string {
@@ -31,6 +31,7 @@ async function post<T>(path: string, body: unknown, signal?: AbortSignal): Promi
 
 export const api = {
   meta: () => get<Meta>('/api/meta'),
+  trends: (county: string | null) => get<Trends>(`/api/trends${county ? `?county=${encodeURIComponent(county)}` : ''}`),
   layer: (name: 'adm0' | 'adm1' | 'adm2') => get<FeatureCollection<unknown>>(`/api/layers/${name}`),
   fires: (f: Filters, signal?: AbortSignal) => get<FeatureCollection>(`/api/fires?${query(f)}`, signal),
   stats: (f: Filters, signal?: AbortSignal) => get<Stats>(`/api/stats?${query(f)}`, signal),
@@ -40,6 +41,7 @@ export const api = {
   mlDependence: (feature: string) => get<{ x: number[]; shap: number[] }>(`/api/ml/dependence/${feature}`),
   mlFire: (id: string) => get<MlFire>(`/api/ml/fire/${id}`),
   simDefaults: () => get<SimDefaults>('/api/sim/defaults'),
+  simEnsemble: (s: ScenarioSpec, n: number, signal?: AbortSignal) => post<EnsembleResponse>(`/api/sim/ensemble?n=${n}`, s, signal),
   simRun: (s: ScenarioSpec, signal?: AbortSignal, compare = true) => post<SimResponse>(`/api/sim/run?compare=${compare}`, s, signal),
   simWeather: (lat: number, lon: number, start: string, hours: number) =>
     get<{ provenance: string; time: string[]; temp_c: number[]; rh_pct: number[]; wind_kmh: number[]; wind_from_deg: number[]; precip_mm: number[] }>(

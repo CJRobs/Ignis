@@ -144,6 +144,49 @@ def sim_run(scn: Scenario, compare: bool = True) -> dict:
     return out
 
 
+@router.post("/sim/ensemble")
+def sim_ensemble(scn: Scenario, n: int = 30) -> dict:
+    """Burn probability: the scenario run n times with its inputs drawn from their uncertainty (sim/ensemble.py)."""
+    from sim import ensemble
+
+    if not 10 <= n <= 100:
+        raise HTTPException(400, "Use between 10 and 100 members.")
+    d = scn.model_dump()
+    if not d["ignitions"]:
+        raise HTTPException(400, "Place at least one ignition point.")
+    if d["ros_adj"] is None:
+        d["ros_adj"] = calibrated_ros_adj()
+    d["weather"] = {k: v for k, v in d["weather"].items() if v is not None}
+    t0 = time.perf_counter()
+    e = ensemble.run(d, n=n)
+    count, t50, inp = e.pop("count"), e.pop("t50"), e.pop("inp")
+    if "m" in inp:
+        from sim import hexgrid
+
+        keep = np.nonzero(count > 0)[0]
+        e["hex"] = {"h3_res": hexgrid.RES, "cells": [inp["m"]["cells"][i] for i in keep],
+                    "p": (count[keep] / n).round(3).tolist(),
+                    "t50": np.where(np.isfinite(t50[keep]), t50[keep], -1).round(1).tolist()}
+    else:
+        win = inp["win"]
+        shape = (win.height, win.width)
+        layers = {"prob": (count.reshape(shape) / n).astype(np.float32),
+                  "t50": np.where(np.isfinite(t50), t50, -1).reshape(shape).astype(np.float32)}
+        merc, bounds, (h, w) = to_mercator(layers, win.transform, nodata={"t50": -1})
+        e["grid"] = {"bounds": bounds, "width": w, "height": h, **{k: b64(v) for k, v in merc.items()}}
+    e["series"]["t_min"] = list(range(0, d["hours"] * 60 + 10, 10))
+    vpath = PROCESSED / "validation" / "ensemble.json"
+    if vpath.exists():
+        v = json.loads(vpath.read_text())
+        e["validation"] = {k: v[k] for k in ("n_members", "test", "all") if k in v}
+        for part in ("test", "all"):
+            e["validation"].get(part, {}).pop("rank_hist", None)
+    e["ros_adj"] = d["ros_adj"]
+    e["grid_type"] = d["grid"]
+    e["elapsed_s"] = round(time.perf_counter() - t0, 2)
+    return e
+
+
 @router.get("/sim/weather")
 def historical_weather(lat: float, lon: float, start: str, hours: int = 24) -> dict:
     """Hourly ERA5 (via Open-Meteo) for a past date and place, to drive a run with real weather (estimated)."""

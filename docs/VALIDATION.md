@@ -46,9 +46,49 @@ Treating shrubland as chaparral (fuel model 4) instead of model 6 barely changes
 vs 0.23) and raises the area ratio (1.40 vs 1.16). The data do not support switching; WorldCover
 labels too little shrubland for the choice to matter much.
 
+## Burn-probability ensembles (`validation/ensemble.py`)
+
+Each of the 173 fires was also run as a 30-member ensemble: the same scenario with wind speed,
+wind direction, humidity, the spread factor and the ignition point drawn from their uncertainty by
+Latin hypercube sampling (methodology chapter 05, section 14). The spread-factor uncertainty is the
+error spread the replays measured (σ = 0.31 in log₁₀); a multiplier on it was tried on 2016–2022 and
+1.0 put closest to 80% of mapped areas inside the ensemble's 10th–90th percentile range.
+
+| | Fitted, 82 fires 2016–2022 | **Held out, 91 fires 2023–2026** |
+|---|---|---|
+| Mapped area inside the 10th–90th percentile range | 82% | **85%** |
+| Mapped area above the 90th percentile | 10% | 10% |
+| Mapped area below the 10th percentile | 9% | 5% |
+| Ensemble median area ÷ mapped area (median) | | 1.03 |
+| Brier score, burn probability (median) | 0.057 | **0.058** |
+| Brier score, single run (median) | 0.070 | 0.073 |
+| Fires where the burn-probability map scores better | 92% | 87% |
+
+The probabilities rank well (the share of cells inside the perimeter rises steadily with the
+probability) but overstate in absolute terms: cells burned in 90% or more of the runs were inside
+the mapped perimeter 60% of the time, cells at 50–60% 24% of the time, cells under 10% 2% of the
+time. The area is right more often than the place, because the simulator's shape skill is limited
+(see the shape test). Six of the eight largest fires now fall inside the range; EFFIS-277838
+(10,565 ha) and EFFIS-51780 (4,408 ha) do not, because the simulated fire stalls in every run
+(single runs 289 and 279 ha). The spread factor dominates the range of outcomes (rank correlation
+with area 0.92), then humidity (−0.29) and wind speed (0.14).
+
+An earlier version gave every fire the same random seed, so all 173 ensembles shared one set of
+draws, and that set happened to have a low median spread factor: the ensemble median came out at
+0.46 of the mapped area. Latin hypercube sampling and a seed per fire fixed it.
+
+## "Simulate this fire" from the History tab
+
+The History tab now hands a fire to the Simulator as the validation does: hourly ERA5 weather from
+12:00 on the first mapped day, for the EFFIS duration (1–3 days), with the mapped perimeter drawn
+for comparison. On 153 fires with satellite detections this cut the typical area error from ×5.8
+(the earlier 12-hour run on the day's summary weather, median area ratio 0.17) to ×2.3 (ratio 1.29),
+and raised the median overlap from 0.13 to 0.29. Starting from the fire's interior point scored
+better than the upwind estimate (overlap 0.29 against 0.24) or the first FIRMS detection (0.23).
+
 ## What this means for use
 
 The simulator is reasonable for comparing scenarios relative to each other: where breaks or burns
 help, and how timing matters. Its absolute spread is only right to within about a factor of two,
 and it is no better than a wind ellipse at predicting where a real fire goes. Treat every number
-as simulated. Better ignition points (FIRMS) and terrain-adjusted wind are the first improvements to try.
+as simulated, and prefer the burn-probability ensemble: its range covered 85% of held-out fires. Better ignition points (FIRMS) and terrain-adjusted wind are the first improvements to try.

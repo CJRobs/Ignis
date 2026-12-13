@@ -109,7 +109,7 @@ export function FireInspector({ fire, onClose, onSimulate, onImagery }: { fire: 
       )}
       <div className="btn-stack">
         {onSimulate && fire.fwi != null && (
-          <button className="btn primary block" onClick={onSimulate}>Replay in simulator with this day’s weather</button>
+          <button className="btn primary block" onClick={onSimulate}>Replay in simulator with this fire’s real weather</button>
         )}
         {onImagery && (
           <button className="btn block" onClick={onImagery}>Satellite before / after</button>

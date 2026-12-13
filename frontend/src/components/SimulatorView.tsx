@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { BitmapLayer, PathLayer, PolygonLayer, ScatterplotLayer } from '@deck.gl/layers'
+import { BitmapLayer, GeoJsonLayer, PathLayer, PolygonLayer, ScatterplotLayer } from '@deck.gl/layers'
 import { H3HexagonLayer } from '@deck.gl/geo-layers'
 import type { MapRef } from 'react-map-gl/maplibre'
 
 import { api } from '../lib/api'
 import type {
-  BackburnTiming, FirebreakSearch, Intervention, LonLat, RasterMeta, ScenarioSpec, SimDefaults, SimResponse,
+  BackburnTiming, EnsembleResponse, FirebreakSearch, Intervention, LonLat, RasterMeta, ScenarioSpec, SimDefaults, SimResponse,
 } from '../lib/types'
-import { ARRIVAL_COLORS, cellColor, decodeGrid, fireExtent, hexRows, INTENSITY_CLASSES, renderFrame, SIM_COLORS, type DecodedGrid, type HexRow } from '../lib/simRender'
+import { ARRIVAL_COLORS, cellColor, decodeGrid, decodeProb, fireExtent, hexRows, INTENSITY_CLASSES, PROB_CLASSES, probColor, probExtent, renderFrame, renderProb, SIM_COLORS, type DecodedGrid, type HexRow } from '../lib/simRender'
 import { BASEMAPS, CN, compass, fmtHa, hexToRgb } from '../lib/style'
 import { BaseMap } from './BaseMap'
 import { SimTimeline } from './SimTimeline'
 import { SimAnalytics } from './SimAnalytics'
+import { EnsemblePanel } from './EnsemblePanel'
 import { Prov, Slider, WindArrow } from './controls'
 
 type Tool = 'ignite' | 'firebreak' | 'prescribed_burn' | 'backburn' | null
@@ -38,10 +39,20 @@ function useThrottled<T>(value: T, ms: number): T {
   return v
 }
 
+/** Every vertex of a (Multi)Polygon, for fitting the map to it. */
+function outlinePoints(g?: GeoJSON.Geometry | null): { lon: number; lat: number }[] {
+  if (!g) return []
+  const rings = g.type === 'Polygon' ? g.coordinates : g.type === 'MultiPolygon' ? g.coordinates.flat() : []
+  return rings.flat().map(([lon, lat]) => ({ lon, lat }))
+}
+
 export interface SimSeed {
   key: number
   scenario: Partial<ScenarioSpec>
   view?: { longitude: number; latitude: number; zoom: number }
+  perimeter?: GeoJSON.Geometry | null // the mapped (observed) perimeter of a historical fire, drawn for comparison
+  label?: string // what is being replayed, e.g. "EFFIS-123, 2021-08-01: 3,200 ha mapped"
+  note?: string // where the weather came from
 }
 
 export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; setBasemap: (b: string) => void; seed?: SimSeed | null }) {
@@ -66,6 +77,12 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
   const mapRef = useRef<MapRef>(null)
   const [seedKey, setSeedKey] = useState<number | null>(null)
   const [playKey, setPlayKey] = useState(0) // bumped after each run so playback starts from ignition
+  const [observed, setObserved] = useState<{ geometry: GeoJSON.Geometry; label: string } | null>(null)
+  // Burn-probability ensemble: the scenario run many times under its own uncertainty.
+  const [ens, setEns] = useState<EnsembleResponse | null>(null)
+  const [ensSpec, setEnsSpec] = useState<string | null>(null)
+  const [ensN, setEnsN] = useState(30)
+  const [view, setView] = useState<'single' | 'prob'>('single')
   const tPanel = useThrottled(t, 250)
 
   useEffect(() => {
@@ -82,7 +99,10 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
     setResult(null)
     setSearch(null)
     setTiming(null)
-    setWeatherNote(seed.scenario.weather?.mode === 'hourly' ? 'ERA5 hourly weather for the fire date (estimated)' : null)
+    setEns(null)
+    setView('single')
+    setWeatherNote(seed.note ?? (seed.scenario.weather?.mode === 'hourly' ? 'ERA5 hourly weather for the fire date (estimated)' : null))
+    setObserved(seed.perimeter ? { geometry: seed.perimeter, label: seed.label ?? 'Mapped perimeter' } : null)
   }
 
   useEffect(() => {
@@ -108,6 +128,28 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
     }
   }, [runSpec])
 
+  const runEnsemble = useCallback(async () => {
+    if (!runSpec) return
+    setBusy('ensemble'); setError(null)
+    try {
+      const e = await api.simEnsemble(runSpec, ensN)
+      setEns(e)
+      setEnsSpec(JSON.stringify(runSpec))
+      setView('prob')
+      const box = probExtent(e)
+      if (box) mapRef.current?.fitBounds(box, { padding: { top: 90, bottom: 60, left: 300, right: 60 }, maxZoom: 15, duration: 1200 })
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setBusy(null)
+    }
+  }, [runSpec, ensN])
+  const ensStale = ens !== null && ensSpec !== JSON.stringify(runSpec)
+  const showProb = view === 'prob' && ens !== null
+  const probGrid = useMemo(() => (ens?.grid ? decodeProb(ens.grid) : null), [ens])
+  const probImage = useMemo(() => (probGrid ? renderProb(probGrid) : null), [probGrid])
+  const probHexes = useMemo(() => (ens?.hex ? ens.hex.cells.map((id, i) => ({ id, p: ens.hex!.p[i], t50: ens.hex!.t50[i] })) : null), [ens])
+
   const grids = useMemo(() => result?.scenario.grid ? {
     scenario: decodeGrid(result.scenario.grid),
     baseline: result.baseline?.grid ? decodeGrid(result.baseline.grid) : null,
@@ -117,9 +159,9 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
   // After each run, frame the whole fire (final perimeter and the baseline's) so it is never off-screen or a speck.
   useEffect(() => {
     if (!result || !ranSpec) return
-    const box = fireExtent(grids?.baseline ?? grids?.scenario ?? null, hexes, JSON.parse(ranSpec).ignitions)
+    const box = fireExtent(grids?.baseline ?? grids?.scenario ?? null, hexes, [...JSON.parse(ranSpec).ignitions, ...outlinePoints(observed?.geometry)])
     if (box) mapRef.current?.fitBounds(box, { padding: { top: 90, bottom: 60, left: 300, right: 60 }, maxZoom: 15, duration: 1200 })
-  }, [result, ranSpec, grids, hexes])
+  }, [result, ranSpec, grids, hexes, observed])
 
   // Burned cells are coloured by when the fire reached them, in quarters of the run that was made.
   const horizon: number | undefined = ranSpec ? JSON.parse(ranSpec).hours * 60 : undefined
@@ -188,15 +230,26 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
       id: 'fuel', image: api.rasterUrl('fuel'), bounds: fuelMeta.bounds, opacity: 0.55,
       textureParameters: { minFilter: 'nearest', magFilter: 'nearest' },
     }),
-    g && frame && new BitmapLayer({
+    showProb && probGrid && probImage && new BitmapLayer({
+      id: 'prob', image: probImage, bounds: probGrid.bounds, textureParameters: { minFilter: 'nearest', magFilter: 'nearest' },
+    }),
+    showProb && probHexes && new H3HexagonLayer<{ id: string; p: number; t50: number }>({
+      id: 'prob-hex', data: probHexes, getHexagon: (d) => d.id, extruded: false, highPrecision: false, pickable: true,
+      stroked: false, getFillColor: (d) => probColor(d.p) ?? [0, 0, 0, 0],
+    }),
+    !showProb && g && frame && new BitmapLayer({
       id: 'sim', image: frame, bounds: g.bounds,
       textureParameters: { minFilter: 'nearest', magFilter: 'nearest' },
     }),
-    hexes && new H3HexagonLayer<HexRow>({
+    !showProb && hexes && new H3HexagonLayer<HexRow>({
       id: 'sim-hex', data: hexes, getHexagon: (d) => d.id, extruded: false, highPrecision: false,
       stroked: true, lineWidthUnits: 'pixels', getLineWidth: 0.5, getLineColor: [0, 0, 0, 60],
       getFillColor: (d) => (cellColor(d.arrival, d.intensity, d.kind, d.barrier, t, showSaved ? d.base : -1, horizon) ?? [0, 0, 0, 0]) as [number, number, number, number],
       updateTriggers: { getFillColor: [t, showSaved, horizon] },
+    }),
+    observed && new GeoJsonLayer({
+      id: 'observed', data: { type: 'Feature', geometry: observed.geometry, properties: {} } as GeoJSON.Feature,
+      filled: false, stroked: true, lineWidthUnits: 'pixels', getLineWidth: 2, getLineColor: hexToRgb(CN.selection),
     }),
     new PolygonLayer<Extract<Intervention, { type: 'prescribed_burn' }>>({
       id: 'burns', data: spec.interventions.filter((i) => i.type === 'prescribed_burn') as never,
@@ -383,9 +436,20 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
           <Slider label="Domain" value={spec.domain_km} min={10} max={80} step={5} unit="km square" onChange={(v) => set({ domain_km: v })} />
         </section>
 
-        <button className="btn run" onClick={run} disabled={running || !spec.ignitions.length}>
-          {running ? 'Simulating…' : stale ? 'Run again (scenario changed)' : 'Run simulation'}
-        </button>
+        <div className="run-dock">
+          <button className="btn run" onClick={run} disabled={running || !spec.ignitions.length}>
+            {running ? 'Simulating…' : stale ? 'Run again (scenario changed)' : 'Run simulation'}
+          </button>
+          <div className="ens-run">
+            <button className="btn" onClick={runEnsemble} disabled={!!busy || running || !spec.ignitions.length}
+              title="Run the scenario many times with uncertain wind, humidity, spread rate and ignition point, and map how often each cell burns">
+              {busy === 'ensemble' ? `Running ${ensN}…` : ensStale ? 'Burn probability (changed)' : 'Burn probability'}
+            </button>
+            <div className="segmented small" role="group" aria-label="Number of runs">
+              {[20, 30, 50].map((n) => <button key={n} className={ensN === n ? 'on' : ''} onClick={() => setEnsN(n)} title={`${n} runs`}>{n}</button>)}
+            </div>
+          </div>
+        </div>
         {error && <p className="error small">{error}</p>}
       </aside>
 
@@ -393,11 +457,32 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
         <BaseMap ref={mapRef} basemap={basemap} layers={layers}
           initialView={seed?.view ?? { longitude: 19.9, latitude: 40.4, zoom: 9.5 }}
           cursor={tool ? 'crosshair' : undefined}
+          getTooltip={showProb ? ({ object }) => {
+            const d = object as { p: number; t50: number } | undefined
+            if (!d) return null
+            return { html: `<b>${Math.round(d.p * 100)}%</b> of ${ens!.n} runs burned this cell${d.t50 >= 0 ? `<br/>half of them by ${Math.floor(d.t50 / 60)}h ${String(Math.round(d.t50 % 60)).padStart(2, '0')}m` : ''}`, className: 'map-tooltip' }
+          } : undefined}
           onMapClick={onMapClick}
           onMapDblClick={tool && tool !== 'ignite' ? (ll) => finishDraft([...draft, ll]) : undefined}
         >
           <div className="sim-banner">SIMULATION · hypothetical scenario, not a forecast · no suppression modelled</div>
+          {observed && <div className="sim-banner replay">Replaying {observed.label} · outline = EFFIS mapped perimeter</div>}
           <div className="map-legend">
+            {ens && (
+              <div className="segmented small legend-seg" role="group" aria-label="Map shows">
+                <button className={view === 'single' ? 'on' : ''} onClick={() => setView('single')} disabled={!result}>Single run</button>
+                <button className={view === 'prob' ? 'on' : ''} onClick={() => setView('prob')}>Burn probability</button>
+              </div>
+            )}
+            {showProb ? (
+              <>
+                <div className="legend-title">Share of {ens!.n} runs that burned the cell</div>
+                {PROB_CLASSES.map((c) => (
+                  <div key={c.label} className="legend-row"><span className="swatch" style={{ background: `rgba(${c.color.slice(0, 3).join(',')},${c.color[3] / 255})` }} />{c.label}</div>
+                ))}
+                <div className="legend-row"><span className="swatch" style={{ background: CN.text }} />Firebreak / control line</div>
+              </>
+            ) : (<>
             <div className="legend-title">Fire arrival</div>
             <div className="legend-ramp">
               <div className="ramp-steps">{ARRIVAL_COLORS.map((c) => <span key={c.join()} style={{ background: `rgb(${c.slice(0, 3).join(',')})` }} />)}</div>
@@ -414,6 +499,11 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
                 <span className="swatch" style={{ background: `rgba(${SIM_COLORS.saved.join(',')})` }} />Saved by interventions</label>
             )}
             <div className="legend-row"><span className="swatch" style={{ background: CN.text }} />Firebreak / control line</div>
+            </>)}
+            {observed && (
+              <label className="legend-row check"><input type="checkbox" checked onChange={() => setObserved(null)} />
+                <span className="swatch" style={{ background: 'transparent', outline: `2px solid ${CN.selection}` }} />Mapped perimeter <Prov kind="observed" /></label>
+            )}
             <label className="legend-row check"><input type="checkbox" checked={showFuel} onChange={(e) => setShowFuel(e.target.checked)} />Show fuel map <Prov kind="estimated" /></label>
             {showFuel && fuelMeta?.legend.items?.map((it) => (
               <div key={it.label} className="legend-row"><span className="swatch" style={{ background: `rgba(${it.color.join(',')})` }} />{it.label}</div>
@@ -426,8 +516,10 @@ export function SimulatorView({ basemap, setBasemap, seed }: { basemap: string; 
         </BaseMap>
       </main>
 
-      <SimAnalytics result={result} t={tPanel} start={JSON.parse(ranSpec ?? JSON.stringify(spec)).start} stale={stale}
-        assumptions={defaults.assumptions} timing={timing} interventions={spec.interventions} />
+      {showProb
+        ? <EnsemblePanel ens={ens!} stale={ensStale} single={result ? { t_min: result.scenario.summary.series.t_min, burned_ha: result.scenario.summary.series.burned_ha } : null} />
+        : <SimAnalytics result={result} t={tPanel} start={JSON.parse(ranSpec ?? JSON.stringify(spec)).start} stale={stale}
+        assumptions={defaults.assumptions} timing={timing} interventions={spec.interventions} />}
 
       <SimTimeline minutes={minutes} t={Math.min(t, minutes)} setT={setT} start={JSON.parse(ranSpec ?? JSON.stringify(spec)).start}
         autoplay={playKey}

@@ -81,7 +81,7 @@ export interface Meta {
 
 export interface LayerToggles {
   perimeters: boolean
-  points: boolean
+  hexes: boolean
   heatmap: boolean
   counties: boolean
   districts: boolean
@@ -98,7 +98,7 @@ export interface FireExtras {
   p_large_spatial_oof?: number | null; pred_area_ha_spatial_oof?: number | null
 }
 
-export type Mode = 'history' | 'drivers' | 'simulate' | 'validate'
+export type Mode = 'history' | 'trends' | 'drivers' | 'simulate' | 'validate'
 export type RasterLayer = 'none' | 'fuel' | 'hillshade' | 'population' | 'burn_count' | 'risk'
 
 export interface RasterMeta {
@@ -254,4 +254,52 @@ export interface OccCell {
   series: { months: string[]; p: (number | null)[]; observed: number[] }
   expected_log_odds: number
   contributions: { feature: string; label: string; group: string; value: number | null; shap: number }[]
+}
+
+/** Theil-Sen slope per decade with its 95% interval and the Mann-Kendall p-value. */
+export interface Trend { per_decade: number; lo: number; hi: number; intercept: number; tau: number; p: number; n: number; first: number; last: number }
+
+export interface Trends {
+  county: string | null
+  periods: { early: [number, number]; late: [number, number] }
+  annual: {
+    years: number[]; modis: number[]; modis_events: number[]; modis_night_share: (number | null)[]
+    modis_frp_median: (number | null)[]; modis_frp_p90: (number | null)[]; viirs: (number | null)[]
+    effis_years: number[]; effis_fires: number[]; effis_area: number[]; effis_large: number[]
+  }
+  calendar: { modis: number[][]; effis_area: number[][]; years: number[]; effis_years: number[] }
+  season: { year: number; start: number; peak: number; end: number; n: number }[]
+  where: { elevation_median_m: (number | null)[]; cover_share: Record<string, (number | null)[]>; reburn_share: (number | null)[] }
+  weekday: { labels: string[]; modis: number[]; modis_events: number[]; effis: number[]; p_effis: number | null; p_modis_events: number | null }
+  weather: {
+    years: number[]; fwi: number[]; fwi_p90: number[]; fwi30_days: number[]; tmax_anom: number[]; precip_ratio: number[]
+    effis_area: (number | null)[]; modis: (number | null)[]; rho_area: number | null; p_area: number | null
+  } | null
+  change: { h: string; early: number; late: number }[]
+  trends: Record<string, Trend | null>
+  counts: { modis: number; viirs: number; effis: number }
+}
+
+export interface EnsembleValidation {
+  n: number; coverage_p10_p90: number; below_p10: number; above_p90: number
+  brier_ens_median: number; brier_det_median: number; brier_better_share: number
+  iou_p50_median: number; iou_det_median: number; obs_in_any_median: number
+  reliability: { p_lo: number; p_hi: number; cells: number; burned_share: number | null }[]
+}
+
+/** Burn-probability ensemble: one scenario run n times with its inputs drawn from their uncertainty. */
+export interface EnsembleResponse {
+  n: number
+  members: { 'wind speed': number; 'wind direction': number; humidity: number; 'spread factor': number; 'ignition point': number; burned_ha: number; edge: boolean; spots: number }[]
+  area_ha: { p10: number; p50: number; p90: number; mean: number; min: number; max: number }
+  series: { t_min: number[]; p10: number[]; p50: number[]; p90: number[] }
+  settlements: { name: string; place: string; p: number; t50_min: number }[]
+  sensitivity: { factor: string; rho: number | null }[]
+  perturbations: { wind_speed_sigma_log: number; wind_dir_sd_deg: number; rh_sigma_log: number; spread_factor_sigma_log10: number; ignition_radius_m: number }
+  hex?: { h3_res: number; cells: string[]; p: number[]; t50: number[] }
+  grid?: { bounds: [number, number, number, number]; width: number; height: number; prob: string; t50: string }
+  validation?: { n_members: number; test?: EnsembleValidation; all?: EnsembleValidation }
+  ros_adj: number
+  grid_type: 'hex' | 'square'
+  elapsed_s: number
 }

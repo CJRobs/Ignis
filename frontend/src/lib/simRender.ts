@@ -1,5 +1,6 @@
 import { cellToLatLng } from 'h3-js'
-import type { HexGrid, LonLat, SimGrid } from './types'
+import type { EnsembleResponse, HexGrid, LonLat, SimGrid } from './types'
+import { PROB_RAMP, hexToRgb } from './style'
 
 /** Decoded simulation grid (Web Mercator, row 0 = north). */
 export interface DecodedGrid {
@@ -84,7 +85,9 @@ export const fmtClock = (min: number, startIso: string) => {
   const at = new Date(start.getTime() + min * 60000)
   const hh = String(at.getHours()).padStart(2, '0')
   const mm = String(at.getMinutes()).padStart(2, '0')
-  return { rel: `T+${h}h${String(m).padStart(2, '0')}`, abs: `${hh}:${mm}`, day: at.toDateString() !== start.toDateString() }
+  // Calendar day of the run: 1 on the start date, 2 the next, and so on (0 means the start date).
+  const day = Math.round((new Date(at.toDateString()).getTime() - new Date(start.toDateString()).getTime()) / 86400000)
+  return { rel: `T+${h}h${String(m).padStart(2, '0')}`, abs: `${hh}:${mm}`, day }
 }
 
 /** Colour of one cell at time t (shared by the square image and the hexagon layer). */
@@ -149,4 +152,58 @@ export function fireExtent(grid: DecodedGrid | null, hexes: HexRow[] | null, ign
   const cx = (w + e) / 2, cy = (s + n) / 2
   const dLat = half / 111, dLon = half / (111 * Math.cos((cy * Math.PI) / 180))
   return [[Math.min(w, cx - dLon), Math.min(s, cy - dLat)], [Math.max(e, cx + dLon), Math.max(n, cy + dLat)]]
+}
+
+/** Burn-probability classes, dark to bright so the likeliest cells are the brightest. */
+export const PROB_CLASSES = [
+  { min: 0.9, label: '90% or more' }, { min: 0.7, label: '70–90%' }, { min: 0.5, label: '50–70%' },
+  { min: 0.3, label: '30–50%' }, { min: 0.1, label: '10–30%' }, { min: 0, label: 'under 10%' },
+].map((c, i) => ({ ...c, color: hexToRgb(PROB_RAMP[6 - i], i === 5 ? 150 : 225) }))
+
+export function probColor(p: number): [number, number, number, number] | null {
+  if (!(p > 0)) return null
+  return (PROB_CLASSES.find((c) => p >= c.min) ?? PROB_CLASSES[5]).color
+}
+
+export interface ProbGrid { bounds: [number, number, number, number]; width: number; height: number; prob: Float32Array; t50: Float32Array }
+
+export function decodeProb(g: NonNullable<EnsembleResponse['grid']>): ProbGrid {
+  return { bounds: g.bounds, width: g.width, height: g.height, prob: new Float32Array(decode(g.prob)), t50: new Float32Array(decode(g.t50)) }
+}
+
+export function renderProb(g: ProbGrid): ImageData {
+  const img = new ImageData(g.width, g.height)
+  for (let i = 0; i < g.prob.length; i++) {
+    const c = probColor(g.prob[i])
+    if (c) img.data.set(c, i * 4)
+  }
+  return img
+}
+
+/** Extent of every cell any member burned, for framing the map. */
+export function probExtent(e: EnsembleResponse, minKm = 2): [LonLat, LonLat] | null {
+  const pts: LonLat[] = []
+  if (e.hex) for (const c of e.hex.cells) { const [lat, lon] = cellToLatLng(c); pts.push([lon, lat]) }
+  else if (e.grid) {
+    // Bounding box of burned pixels; the image is Web Mercator, so latitude goes through the projection.
+    const g = decodeProb(e.grid)
+    let r0 = Infinity, r1 = -1, c0 = Infinity, c1 = -1
+    for (let i = 0; i < g.prob.length; i++) {
+      if (g.prob[i] > 0) { const r = Math.floor(i / g.width), c = i % g.width; r0 = Math.min(r0, r); r1 = Math.max(r1, r); c0 = Math.min(c0, c); c1 = Math.max(c1, c) }
+    }
+    if (r1 < 0) return null
+    const [w, s, ea, n] = g.bounds
+    const my = (lat: number) => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360))
+    const lat = (y: number) => (Math.atan(Math.exp(y)) - Math.PI / 4) * 360 / Math.PI
+    const yN = my(n), yS = my(s)
+    const lonAt = (c: number) => w + ((ea - w) * c) / g.width
+    const latAt = (r: number) => lat(yN - ((yN - yS) * r) / g.height)
+    pts.push([lonAt(c0), latAt(r1 + 1)], [lonAt(c1 + 1), latAt(r0)])
+  }
+  if (!pts.length) return null
+  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity]
+  for (const [x, y] of pts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y) }
+  const padLat = Math.max(0, minKm / 111 - (y1 - y0)) / 2
+  const padLon = Math.max(0, minKm / (111 * Math.cos((y0 * Math.PI) / 180)) - (x1 - x0)) / 2
+  return [[x0 - padLon, y0 - padLat], [x1 + padLon, y1 + padLat]]
 }

@@ -391,6 +391,65 @@ within the window. On squares, firebreaks are drawn at 100 m resolution.
 9. Point-ignition build-up uses the FBP open-fuel constant a = 0.115/min for every fuel; backburns
    start at equilibrium.
 
+## 14. Burn-probability ensembles (`sim/ensemble.py`)
+
+A single run answers "where would this fire go if every input were exactly right". The inputs are
+not right: ERA5 wind is a 25 km average that misses terrain channelling, fuel comes from a
+land-cover map, the ignition point of a past fire is a guess, and the calibrated spread factor has
+a measured error (chapter 07). The ensemble runs the scenario N times (20, 30 or 50 in the app,
+10 to 100 through the API), each member with its inputs drawn from their uncertainty, and counts
+how often each cell burns. This is the burn-probability idea behind FSim (Finney et al. 2011),
+applied to one scenario rather than a season, and the input-uncertainty ensemble that Benali et al.
+(2016) found covered large Iberian fires far better than single runs.
+
+| Input | Perturbation per member (held for the whole run) | Reason |
+|---|---|---|
+| Wind speed | × exp(N(0, 0.25)) | ERA5 10 m wind in complex terrain is typically 20–30% out |
+| Wind direction | + N(0, 20°) | Valley channelling, which ERA5 cannot resolve |
+| Relative humidity | × exp(N(0, 0.15)), clipped to 3–100% | Sets dead fuel moisture |
+| Spread factor | × 10^N(0, σ), σ = 0.31 | Sized from the replay validation, below |
+| Ignition point | uniform within 250 m | Origins of mapped fires are unknown |
+| Spotting | seed = scenario seed + 1000 × member | Spot fires are stochastic |
+
+All members share one domain (pinned to the scenario's ignition centre), so their cells line up.
+The draws are made by Latin hypercube sampling (McKay et al. 1979): each input's range is cut into
+N equal-probability strata, each member takes one stratum per input, and the strata are paired at
+random. Every ensemble then has balanced inputs. With plain random draws a 30-member ensemble can
+easily have a median spread factor 30% off, which moves every result with it; an early version of
+the validation hit exactly that (chapter 07).
+
+**Sizing the spread-factor term.** Burned area grows roughly as factor^k, with k = 1.71 read off
+the calibration curve (chapter 07). The robust spread (1.4826 × MAD) of log₁₀(simulated ÷ observed
+area) over the replays at the calibrated factor, divided by k, is the factor spread that alone would
+reproduce the observed area errors: σ = 0.31. A multiplier on σ was tried on 2016–2022, aiming for
+80% of mapped areas inside the ensemble's 10th–90th percentile range: 0.5 covered 57%, 0.75 70%,
+**1.0 82%**, 1.25 90%, 1.5 96%. So the factor carries exactly the measured spread, and the wind and
+humidity terms add shape rather than much extra range. On the held-out 2023–2026 fires, 1.0 covered
+85%. Chapter 07 has the full scores.
+
+**Outputs.** Per cell: the share of members that burned it, and the time by which half of them had
+(the median arrival, missing if fewer than half burned it). Per run: burned area, edge contact and
+spot fires. Summaries: the 10th, 50th and 90th percentile of burned area at every 10 minutes; for
+each mapped settlement, the share of members that reached it (within ~200 m) and the median time;
+and the Spearman correlation of each perturbation with burned area, as a quick sensitivity reading.
+
+**Limits.** The perturbations are independent and constant through the run; real wind errors
+change hour by hour and are correlated with humidity. Fuel type is not perturbed. The spread-factor
+term is fitted to the replay record, so it inherits that record's biases: the ensemble is
+calibrated for fires of 300 ha or more under suppression, and it still under-reaches the very
+largest fires.
+
+## References for this chapter (ensembles)
+
+- McKay, M.D., Beckman, R.J., Conover, W.J. (1979). A comparison of three methods for selecting
+  values of input variables in the analysis of output from a computer code. *Technometrics* 21, 239–245.
+- Finney, M.A., McHugh, C.W., Grenfell, I.C., Riley, K.L., Short, K.C. (2011). A simulation of
+  probabilistic wildfire risk components for the continental United States. *Stochastic
+  Environmental Research and Risk Assessment* 25, 973–1000.
+- Benali, A., Ervilha, A.R., Sá, A.C.L., Fernandes, P.M., Pinto, R.M.S., Trigo, R.M., Pereira, J.M.C.
+  (2016). Deciphering the impact of uncertainty on the accuracy of large wildfire spread simulations.
+  *Science of the Total Environment* 569–570, 73–85.
+
 ## References for this chapter (acceleration)
 
 - McAlpine, R.S. and Wakimoto, R.H. (1991). The acceleration of fire from point source to

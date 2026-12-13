@@ -24,14 +24,15 @@ Step-by-step instructions, playback controls and troubleshooting: [LAUNCH.md](LA
 the build on a new machine, `./scripts/data.sh pack` packages a finished build and `dev.sh` fetches
 it on a fresh copy (LAUNCH.md, "Packaged data").
 
-## The four modes
+## The five modes
 
 | Tab | What it shows | Values are |
 |---|---|---|
-| **History** | 2,488 EFFIS fires 2016–2026: filters, perimeters, analytics, monthly timeline. Landscape layers (fuel, terrain, population, burn history, risk). Click a fire for its weather, burn severity and model prediction. | observed / derived |
+| **History** | 2,488 EFFIS fires 2016–2026: filters, an H3 hexagon summary (burned area, fire count, years with a fire or most recent fire per cell; click a cell for its history) that gives way to the real perimeters when zoomed in, analytics and a monthly timeline. Landscape layers (fuel, terrain, population, burn history, risk). Click a fire for its weather, burn severity and model prediction, or replay it in the Simulator with its own hourly weather. | observed / derived |
+| **Trends** | What is changing: 25 years of MODIS detections, ten seasons of mapped fires and their fire weather as time series. Where activity rose or fell, the fire calendar, season timing, night burning, land cover, repeat burning, the weekly rhythm and the fire-weather link, each with a Theil-Sen trend and a significance label. By county. | derived |
 | **Drivers (ML)** | Which conditions are associated with fires reaching 100 ha. CatBoost against baselines under spatial, temporal and random validation; SHAP importance and dependence; national risk layer. | estimated |
-| **Simulator** | Click to ignite, set weather by hand or load real ERA5 weather, draw firebreaks, prescribed burns and backburns, and watch the fire spread from ignition with play, pause, rewind and fast forward (1× to 1200× real time, starting at 10×). Every run is compared with the same fire without interventions. Includes firebreak placement and backburn timing searches. | simulated |
-| **Validation** | Large historical fires replayed with their own weather and compared with the mapped perimeter (IoU, area ratio), against circle and wind-ellipse reference models; the calibration curve. | simulated vs observed |
+| **Simulator** | Click to ignite, set weather by hand or load real ERA5 weather, draw firebreaks, prescribed burns and backburns, and watch the fire spread from ignition with play, pause, rewind and fast forward (1× to 1200× real time, starting at 10×). Every run is compared with the same fire without interventions. Includes firebreak placement and backburn timing searches, and **burn probability**: the scenario run 20–50 times under its own uncertainty, mapping how often each cell burns. | simulated |
+| **Validation** | Large historical fires replayed with their own weather and compared with the mapped perimeter (IoU, area ratio), against circle and wind-ellipse reference models; the calibration curve; burn-probability ensembles scored on the same fires. | simulated vs observed |
 
 ## Layout
 
@@ -40,7 +41,7 @@ pipeline/    data acquisition and processing: EFFIS, boundaries, DEM, WorldCover
              100 m grid, ERA5 weather + FWI, Sentinel-2 dNBR, modelling table
 ml/          large-fire model (CatBoost, SHAP, cross-validation) and national risk layer
 sim/         fuels, Rothermel physics, spread engine, scenarios, intervention search
-validation/  historical replays and calibration
+validation/  historical replays, calibration and ensemble checks
 backend/     FastAPI: filtering, statistics, simulation and results endpoints
 frontend/    React + TypeScript + MapLibre + deck.gl + Plotly
 tests/       data integrity, physics against reference values, engine, interventions, API

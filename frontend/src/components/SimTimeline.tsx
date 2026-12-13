@@ -119,7 +119,7 @@ export function SimTimeline({ minutes, t, setT, start, burned, label, autoplay }
         <span className="prov simulated">simulated</span>
         <div className="tl-readout">
           <span className="tl-date">{clock.rel}</span>
-          <span className="muted">{clock.abs}{clock.day ? ' (next day)' : ''} · burned {fmtHa(burned.scenario[idx] ?? 0)}
+          <span className="muted">{clock.abs}{clock.day ? ` (day ${clock.day + 1})` : ''} · burned {fmtHa(burned.scenario[idx] ?? 0)}
             {burned.baseline ? ` · without interventions ${fmtHa(burned.baseline[idx] ?? 0)}` : ''}
             {' · '}{fmtRate(rate)}{t < minutes ? ` · ${fmtWall((minutes - t) / rate)} left` : ''}</span>
         </div>

@@ -301,3 +301,62 @@ details summary { cursor: pointer; }
 .season-bars button em { font-style: normal; font-family: var(--cn-font-mono); font-size: var(--cn-fs-caption); color: var(--cn-text-muted); text-align: center; }
 .season-bars button.on em { color: var(--cn-ember-soft); }
 .chip:disabled { opacity: 0.35; cursor: default; }
+
+.sim-banner.replay { top: 44px; background: var(--cn-surface-raised); color: var(--cn-text); border-color: var(--cn-selection); }
+
+/* History map: H3 hexagon summary */
+.map-legend .legend-seg { margin: 4px 0 8px; }
+.map-legend .legend-seg button { height: 24px; padding: 0 8px; font-size: var(--cn-fs-caption); }
+.hexcard { z-index: 9; position: absolute; top: 14px; left: 14px; width: 300px; max-height: calc(100% - 28px); overflow-y: auto; background: var(--cn-surface-card); border: 1px solid var(--cn-border-strong); border-radius: var(--cn-radius-xl); padding: 14px 16px; }
+.hexcard header { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.hexcard h3 { margin: 2px 0 0; font-size: 15px; font-weight: 600; }
+.hexcard .close { background: none; border: 0; color: var(--cn-text-muted); font-size: 20px; line-height: 1; cursor: pointer; }
+.hexcard-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; margin-bottom: 10px; }
+.hexcard-kpis div { display: flex; flex-direction: column; }
+.hexcard-kpis b { font-family: var(--cn-font-mono); font-weight: 500; font-size: 14px; color: var(--cn-text); }
+.hexcard-label { margin: 10px 0 4px; }
+.hexcard .bars { display: flex; align-items: flex-end; gap: 2px; height: 44px; border-bottom: 1px solid var(--cn-border-strong); }
+.hexcard .bars .bar { flex: 1; height: 100%; display: flex; align-items: flex-end; }
+.hexcard .bars .bar span { display: block; width: 100%; background: var(--cn-ember); border-radius: 1px 1px 0 0; }
+.hexcard .bars.months .bar span { background: var(--cn-ember-soft); }
+.hexcard .bars-axis { display: flex; justify-content: space-between; margin-top: 2px; }
+.hexcard .bars-axis.months span { flex: 1; text-align: center; }
+.hexcard-fires { list-style: none; margin: 0 0 8px; padding: 0; }
+.hexcard-fires button { width: 100%; display: flex; justify-content: space-between; background: none; border: 0; border-bottom: 1px solid var(--cn-border-subtle); color: var(--cn-text-secondary); padding: 5px 2px; cursor: pointer; font: inherit; font-size: var(--cn-fs-small); }
+.hexcard-fires button:hover { color: var(--cn-text); background: var(--cn-surface-raised); }
+.hexcard-fires b { font-family: var(--cn-font-mono); font-weight: 500; }
+
+/* Trends: a scrolling board of time series beside the findings */
+@media (min-width: 1281px) {
+  .content.is-trends { grid-template-areas: 'centre centre left' 'centre centre left'; }
+}
+.trends-board { grid-area: centre; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--cn-border-control) transparent; transition: opacity 0.15s; }
+.trends-board.is-loading, .panel.left > section.is-loading { opacity: 0.55; }
+.board { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.board .card { min-width: 0; padding: 14px 16px 10px; }
+.board .card .chart { margin-top: 0; }
+.board-map { grid-column: 1 / -1; }
+.board-map-wrap { position: relative; height: 380px; margin-top: 10px; border-radius: var(--cn-radius-lg); overflow: hidden; }
+.chart-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
+@media (max-width: 1000px) { .board { grid-template-columns: 1fr; } }
+.findings { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.finding { border-left: 2px solid var(--cn-border-strong); padding-left: 10px; }
+.finding.clear { border-left-color: var(--cn-ember); }
+.finding.weak { border-left-color: var(--cn-ember-text); border-left-style: dashed; }
+.finding p { margin: 4px 0 0; font-size: var(--cn-fs-small); line-height: 1.45; }
+.finding-tag { font-size: var(--cn-fs-caption); font-weight: 500; color: var(--cn-text-muted); }
+.finding-tag.clear { color: var(--cn-ember-soft); }
+.finding-tag.weak { color: var(--cn-ember-text); }
+.cal { display: flex; flex-direction: column; gap: 2px; font-family: var(--cn-font-mono); font-size: 10px; color: var(--cn-text-muted); }
+.cal-head, .cal-row { display: grid; grid-template-columns: 38px repeat(12, minmax(0, 1fr)); gap: 2px; align-items: center; }
+.cal-head span { text-align: center; }
+.cal-cell { height: 9px; border-radius: 2px; }
+
+/* Simulator: burn-probability ensemble */
+.run-dock { position: sticky; bottom: 0; flex: none; display: flex; flex-direction: column; gap: 8px; padding-top: 8px; background: var(--cn-surface-app); box-shadow: 0 -12px 16px var(--cn-surface-app); }
+.run-dock .btn.run { position: static; box-shadow: none; }
+.ens-run { display: flex; gap: 8px; align-items: stretch; }
+.ens-run .btn { flex: 1; white-space: nowrap; }
+.ens-run .segmented button { padding: 0 8px; }
+.panel h3.sub { font-size: var(--cn-fs-body); font-weight: 600; margin: 18px 0 6px; }
+.panel.right.is-stale { opacity: 0.75; }

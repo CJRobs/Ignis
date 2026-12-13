@@ -3,7 +3,7 @@ import type { MapRef } from 'react-map-gl/maplibre'
 
 import { api } from './lib/api'
 import type {
-  FeatureCollection, FireFeature, FireProps, Filters, LayerToggles, Meta, Mode, RasterLayer, RasterMeta, ReplayFire, Stats, TimelineMode,
+  FeatureCollection, FireFeature, FireProps, Filters, LayerToggles, Meta, Mode, RasterLayer, RasterMeta, ReplayFire, ScenarioSpec, Stats, TimelineMode,
 } from './lib/types'
 import { ControlPanel } from './components/ControlPanel'
 import { FireMap } from './components/FireMap'
@@ -14,11 +14,13 @@ import { DriversView } from './components/DriversView'
 import { LikelihoodView } from './components/LikelihoodView'
 import { SimulatorView, type SimSeed } from './components/SimulatorView'
 import { ValidationView } from './components/ValidationView'
+import { TrendsView } from './components/TrendsView'
 import { ImageryViewer } from './components/ImageryViewer'
 
 const ICON = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' } as const
 const ICONS: Record<Mode, ReactNode> = {
   history: <svg viewBox="0 0 24 24" {...ICON} aria-hidden><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>,
+  trends: <svg viewBox="0 0 24 24" {...ICON} aria-hidden><path d="M3 19h18" /><path d="M4 15l5-5 4 3 7-7" /><path d="M15 6h5v5" /></svg>,
   drivers: <svg viewBox="0 0 24 24" {...ICON} aria-hidden><circle cx="6" cy="6" r="2.5" /><circle cx="18" cy="6" r="2.5" /><circle cx="12" cy="18" r="2.5" /><path d="M7.5 8l3.5 8M16.5 8l-3.5 8" /></svg>,
   simulate: <svg viewBox="0 0 24 24" {...ICON} aria-hidden><path d="M12 3c1 4 5 5.5 5 10a5 5 0 0 1-10 0c0-2.5 1.5-4 2.5-5 .3 2 1.5 3 2.5 3 0-3-1-5 0-8z" /></svg>,
   validate: <svg viewBox="0 0 24 24" {...ICON} aria-hidden><circle cx="9" cy="12" r="6" /><circle cx="15" cy="12" r="6" /></svg>,
@@ -27,6 +29,7 @@ const ICONS: Record<Mode, ReactNode> = {
 /** The four modules, one chain: what burned, what is associated with large fires, how a fire could spread, how well that matches reality. */
 const MODES: { key: Mode; label: string; title: string; prov: string }[] = [
   { key: 'history', label: 'History', title: 'Historical fires', prov: 'observed' },
+  { key: 'trends', label: 'Trends', title: 'Trends over time', prov: 'derived' },
   { key: 'drivers', label: 'Drivers', title: 'Fire likelihood and drivers', prov: 'estimated' },
   { key: 'simulate', label: 'Simulate', title: 'Spread simulation', prov: 'simulated' },
   { key: 'validate', label: 'Validate', title: 'Simulator validation', prov: 'simulated vs observed' },
@@ -61,14 +64,14 @@ export default function App() {
   const [loading, setLoading] = useState(false)
   const [adm1, setAdm1] = useState<FeatureCollection<unknown> | null>(null)
   const [adm2, setAdm2] = useState<FeatureCollection<unknown> | null>(null)
-  const [layers, setLayers] = useState<LayerToggles>({ perimeters: true, points: true, heatmap: false, counties: true, districts: false })
+  const [layers, setLayers] = useState<LayerToggles>({ perimeters: true, hexes: true, heatmap: false, counties: true, districts: false })
   const [basemap, setBasemap] = useState('dark')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [showAbout, setShowAbout] = useState(false)
   // The module is kept in the URL hash (#history, #drivers, #simulate, #validate) so a view can be linked.
   const [mode, setModeState] = useState<Mode>(() => {
     const h = window.location.hash.slice(1)
-    return (['history', 'drivers', 'simulate', 'validate'] as Mode[]).includes(h as Mode) ? (h as Mode) : 'history'
+    return (['history', 'trends', 'drivers', 'simulate', 'validate'] as Mode[]).includes(h as Mode) ? (h as Mode) : 'history'
   })
   const setMode = useCallback((m: Mode) => {
     setModeState(m)
@@ -178,23 +181,42 @@ export default function App() {
     ? { url: `/api/severity/${selected.fire_id}.png`, bounds: JSON.parse(selected.sev_image_bounds) as [number, number, number, number] }
     : null), [selected])
 
-  const simulateFire = (f: FireProps) => {
-    // Daily ERA5 values for the fire day, used as afternoon conditions. The ignition is unknown:
-    // the fire's interior point is used and labelled as such in the Simulator.
-    setSimSeed({
-      key: Date.now(),
-      scenario: {
-        ignitions: [{ lon: f.lon, lat: f.lat }], start: `${f.fire_date}T13:00`, hours: 12,
-        weather: { mode: 'manual', temp_c: Math.round(f.tmax_c ?? 32), rh_pct: Math.round(f.rh_min_pct ?? 25),
-          wind_kmh: Math.round(f.wind_max_kmh ?? 20), wind_from_deg: Math.round((f.wind_dir_deg ?? 0) / 5) * 5,
-          live_moisture_pct: 90, diurnal: true, hourly: null },
-      },
-      view: { longitude: f.lon, latitude: f.lat, zoom: 10.5 },
-    })
-    setMode('simulate')
+  const perimeterOf = (id: string) => ((fires.find((x) => x.properties.fire_id === id) ?? allFires.find((x) => x.properties.fire_id === id))?.geometry as GeoJSON.Geometry | undefined) ?? null
+
+  /**
+   * Replay a mapped fire the way the validation does: hourly ERA5 weather from 12:00 on the first
+   * mapped day, for the EFFIS duration (1-3 days). On 153 fires this cut the typical area error from
+   * x5.8 (the old 12-hour run on the day's summary weather) to about x2.3. The ignition is unknown:
+   * the fire's interior point is used, which scored best of the options tested. The mapped perimeter
+   * goes with the scenario so the Simulator can draw it for comparison.
+   */
+  const simulateFire = async (f: FireProps) => {
+    const hours = Math.min(3, Math.max(1, Math.round(f.duration_days || 1))) * 24
+    const start = `${f.fire_date}T12:00`
+    const base = { ignitions: [{ lon: f.lon, lat: f.lat }], start, hours }
+    const seed = (weather: Partial<ScenarioSpec['weather']>, note: string) => {
+      setSimSeed({
+        key: Date.now(), scenario: { ...base, weather: weather as ScenarioSpec['weather'] },
+        view: { longitude: f.lon, latitude: f.lat, zoom: 10.5 },
+        perimeter: perimeterOf(f.fire_id), label: `${f.fire_id}, ${f.fire_date}: ${Math.round(f.area_ha_reported).toLocaleString()} ha mapped`, note,
+      })
+      setMode('simulate')
+    }
+    try {
+      const w = await api.simWeather(f.lat, f.lon, start, hours)
+      seed({ mode: 'hourly', live_moisture_pct: 90, hourly: { temp_c: w.temp_c, rh_pct: w.rh_pct, wind_kmh: w.wind_kmh, wind_from_deg: w.wind_from_deg, precip_mm: w.precip_mm } },
+        `ERA5 hourly weather for ${f.fire_date}, ${hours / 24} day${hours > 24 ? 's' : ''} as mapped by EFFIS (estimated)`)
+    } catch {
+      // Offline or rate-limited: fall back to the day's summary values, still for the mapped duration.
+      seed({ mode: 'manual', temp_c: Math.round(f.tmax_c ?? 32), rh_pct: Math.round(f.rh_min_pct ?? 25),
+        wind_kmh: Math.round(f.wind_max_kmh ?? 20), wind_from_deg: Math.round((f.wind_dir_deg ?? 0) / 5) * 5,
+        live_moisture_pct: 90, diurnal: true, hourly: null },
+      'Hourly weather could not be loaded; using the day\'s summary values instead (less accurate)')
+    }
   }
   const simulateReplay = (r: ReplayFire) => {
-    setSimSeed({ key: Date.now(), scenario: { ...r.scenario, exclude_fire_ids: undefined }, view: { longitude: r.ignition_est[0], latitude: r.ignition_est[1], zoom: 10.5 } })
+    setSimSeed({ key: Date.now(), scenario: { ...r.scenario, exclude_fire_ids: undefined }, view: { longitude: r.ignition_est[0], latitude: r.ignition_est[1], zoom: 10.5 },
+      perimeter: perimeterOf(r.fire_id), label: `${r.fire_id}, ${r.fire_date}: ${Math.round(r.area_ha_obs).toLocaleString()} ha mapped` })
     setMode('simulate')
   }
 
@@ -238,7 +260,7 @@ export default function App() {
         <button className="btn small" onClick={() => setShowAbout(true)}>Data &amp; limitations</button>
       </header>
 
-      <div className="content">
+      <div className={`content ${mode === 'trends' ? 'is-trends' : ''}`}>
 
       {mode === 'drivers' && (() => {
         const header = (
@@ -254,6 +276,7 @@ export default function App() {
           ? <LikelihoodView basemap={basemap} header={header} onSimulate={igniteAt} />
           : <DriversView basemap={basemap} fires={allFires} header={header} />
       })()}
+      {mode === 'trends' && <TrendsView basemap={basemap} meta={meta} />}
       {mode === 'simulate' && <SimulatorView basemap={basemap} setBasemap={setBasemap} seed={simSeed} />}
       {mode === 'validate' && <ValidationView basemap={basemap} fires={allFires} onSimulate={simulateReplay} onImagery={setImageryId} />}
       {imageryId && <ImageryViewer fireId={imageryId} onClose={() => setImageryId(null)} />}
